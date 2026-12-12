@@ -1,0 +1,5 @@
+.buildnumber
+*.log
+config.json
+.vscode/
+.idea/

@@ -1,0 +1,213 @@
+-- Night City Menu :: core
+-- Shared state, safe-call wrapper, logging, toasts, timers and player helpers.
+
+local Core = {
+    version = "1.0.0",
+    overlayOpen = false,
+    time = 0,                 -- seconds since the mod loaded (advanced in onUpdate)
+    sessionKey = nil,         -- changes every time a save is loaded
+    log = {},                 -- recent actions and errors, newest last
+    toasts = {},
+    cache = {                 -- values read from the game a few times per second, never per frame
+        valid = false,
+        level = 0, streetCred = 0, money = 0,
+        hour = 0, minute = 0,
+        pos = nil, yaw = 0,
+        inVehicle = false, heat = 0,
+    },
+    timers = {},
+    sessionHandlers = {},
+}
+
+local MAX_LOG = 200
+
+---@param kind "info"|"ok"|"warn"|"error"
+function Core.Log(kind, text)
+    table.insert(Core.log, { t = os.date("%H:%M:%S"), kind = kind, text = text })
+    if #Core.log > MAX_LOG then table.remove(Core.log, 1) end
+    if kind == "error" then
+        spdlog.error("[NightCityMenu] " .. text)
+    else
+        spdlog.info("[NightCityMenu] " .. text)
+    end
+end
+
+---Shows a toast in the corner of the screen (and optionally the game's own HUD warning).
+---@param kind "info"|"ok"|"warn"|"error"
+function Core.Notify(text, kind)
+    kind = kind or "ok"
+    Core.Log(kind, text)
+    local cfg = Core.config
+    if cfg and cfg.settings.toasts then
+        table.insert(Core.toasts, { text = text, kind = kind, born = Core.time })
+        if #Core.toasts > 5 then table.remove(Core.toasts, 1) end
+    end
+    if cfg and cfg.settings.hudWarnings and kind ~= "error" then
+        local player = Game.GetPlayer()
+        if player then pcall(function() player:SetWarningMessage(text) end) end
+    end
+end
+
+---Runs fn in protected mode. Errors become a red toast instead of breaking the frame.
+---@return boolean ok, any result
+function Core.Try(label, fn, ...)
+    local ok, result = pcall(fn, ...)
+    if not ok then
+        Core.Notify(label .. " failed: " .. tostring(result), "error")
+    end
+    return ok, result
+end
+
+---Like Try, but logs quietly (for things that run every frame / every tick).
+function Core.TryQuiet(label, fn, ...)
+    local ok, result = pcall(fn, ...)
+    if not ok then
+        local last = Core._lastQuiet
+        local msg = label .. ": " .. tostring(result)
+        if last ~= msg then
+            Core._lastQuiet = msg
+            Core.Log("error", msg)
+        end
+    end
+    return ok, result
+end
+
+---@return PlayerPuppet?
+function Core.Player()
+    local player = Game.GetPlayer()
+    if player == nil then return nil end
+    return player
+end
+
+function Core.InGame()
+    return Core.sessionKey ~= nil and Core.Player() ~= nil
+end
+
+---Calls fn with the player if there is one, otherwise warns.
+function Core.WithPlayer(label, fn)
+    local player = Core.Player()
+    if not player then
+        Core.Notify("Load a save first.", "warn")
+        return false
+    end
+    return Core.Try(label, fn, player)
+end
+
+---Runs fn at most once every `interval` seconds.
+function Core.Every(id, interval, fn)
+    local last = Core.timers[id] or -math.huge
+    if Core.time - last >= interval then
+        Core.timers[id] = Core.time
+        fn()
+    end
+end
+
+function Core.OnSessionStart(fn)
+    table.insert(Core.sessionHandlers, fn)
+end
+
+---Detects a loaded save (the player entity changes on every load) and fires session handlers.
+function Core.UpdateSession()
+    local player = Game.GetPlayer()
+    local key = nil
+    if player then
+        local ok, hash = pcall(function() return tostring(player:GetEntityID().hash) end)
+        if ok then key = hash end
+    end
+
+    if key ~= Core.sessionKey then
+        Core.sessionKey = key
+        Core.cache.valid = false
+        if key then
+            Core.Log("info", "Session started")
+            for _, fn in ipairs(Core.sessionHandlers) do
+                Core.TryQuiet("session handler", fn)
+            end
+        end
+    end
+end
+
+---Refreshes the cached HUD values. Cheap, called a few times per second.
+function Core.RefreshCache()
+    local c = Core.cache
+    local player = Core.Player()
+    if not player then c.valid = false return end
+
+    pcall(function()
+        local data = PlayerDevelopmentSystem.GetInstance(player):GetDevelopmentData(player)
+        c.level = data:GetProficiencyLevel(gamedataProficiencyType.Level)
+        c.streetCred = data:GetProficiencyLevel(gamedataProficiencyType.StreetCred)
+    end)
+    pcall(function()
+        c.money = Game.GetTransactionSystem():GetItemQuantity(player, ItemID.FromTDBID(TweakDBID.new("Items.money")))
+    end)
+    pcall(function()
+        local t = Game.GetTimeSystem():GetGameTime()
+        c.hour, c.minute = t:Hours(), t:Minutes()
+    end)
+    pcall(function()
+        local p = player:GetWorldPosition()
+        c.pos = { x = p.x, y = p.y, z = p.z }
+        c.yaw = player:GetWorldYaw()
+    end)
+    pcall(function() c.inVehicle = player:GetMountedVehicle() ~= nil end)
+    pcall(function()
+        c.heat = Game.GetScriptableSystemsContainer():Get("PreventionSystem"):GetHeatStageAsInt()
+    end)
+    c.valid = true
+end
+
+-- Small utilities --------------------------------------------------------------------------------
+
+function Core.Clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+function Core.FormatMoney(n)
+    local s = tostring(math.floor(n or 0))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (out:gsub("^,", ""))
+end
+
+function Core.Contains(haystack, needle)
+    return string.find(string.lower(haystack or ""), needle, 1, true) ~= nil
+end
+
+---Creates a stat modifier, or nil when the stat does not exist in this game version.
+function Core.StatModifier(statName, modType, value)
+    local ok, mod = pcall(function()
+        local stat = gamedataStatType[statName]
+        if stat == nil then error("unknown stat " .. statName) end
+        return RPGManager.CreateStatModifier(stat, gameStatModifierType[modType], value)
+    end)
+    if ok then return mod end
+    Core.Log("warn", "Stat modifier unavailable: " .. statName)
+    return nil
+end
+
+---Adds/removes a list of stat modifiers on an entity or stats object. Removing first keeps them from stacking.
+function Core.ApplyModifiers(statsId, modifiers, enabled)
+    local ss = Game.GetStatsSystem()
+    for _, m in ipairs(modifiers) do
+        ss:RemoveModifier(statsId, m)
+        if enabled then ss:AddModifier(statsId, m) end
+    end
+end
+
+---Sets a stat pool to its maximum when it is below it. Pool names are gamedataStatPoolType names.
+function Core.RefillPools(player, poolNames, skip)
+    local sps = Game.GetStatPoolsSystem()
+    local id = player:GetEntityID()
+    for _, name in ipairs(poolNames) do
+        local pool = gamedataStatPoolType[name]
+        if pool ~= nil and not (skip and skip(name)) then
+            if sps:GetStatPoolValue(id, pool, true) < 100 then
+                sps:RequestSettingStatPoolMaxValue(id, pool, player)
+            end
+        end
+    end
+end
+
+return Core
