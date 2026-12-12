@@ -14,6 +14,7 @@ local Inventory = require("modules/pages/inventory")
 local Vehicles = require("modules/pages/vehicles")
 local World = require("modules/pages/world")
 local Teleport = require("modules/pages/teleport")
+local Graphics = require("modules/pages/graphics")
 
 local UI = { search = "" }
 
@@ -25,6 +26,7 @@ local PAGES = {
     { id = "vehicles",    icon = "=>", title = "Vehicles",    blurb = "Repair, protect and unlock vehicles.",       actions = Vehicles.Draw, actionsFirst = true },
     { id = "world",       icon = "**", title = "World",       blurb = "Time of day, slow motion and weather.",      actions = World.DrawActions, actionsFirst = true },
     { id = "teleport",    icon = "<>", title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
+    { id = "graphics",    icon = "##", title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
     { id = "settings",    icon = "::", title = "Settings",    blurb = "Look & feel, HUD, hotkeys, diagnostics." },
 }
 

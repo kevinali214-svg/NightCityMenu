@@ -25,6 +25,67 @@ local function obj(fields, name)
     return setmetatable(fields, { __index = function(_, k) return magic((name or "obj") .. "." .. k) end })
 end
 
+-- Fake game settings system (mirrors the shape of UserSettings.json) -----------------------------------
+local settingsState = { pending = false, confirms = 0, rejects = 0 }
+local function listVar(values, index) return { t = "StringList", values = values, index = index } end
+local settingsVars = {
+    ["/graphics/presets"] = {
+        ResolutionScaling = listVar({ "Off", "DLSS", "FSR3", "XeSS" }, 0),
+        DLSS = listVar({ "Auto", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA" }, 0),
+        DLSS_BackendPreset = listVar({ "Legacy", "Transformer" }, 0),
+        DLSS_NewSharpness = { t = "Float", value = 0.0, min = 0, max = 1 },
+        DLSSFrameGen = { t = "Bool", value = false },
+        FrameGeneration = listVar({ "Off", "DLSS FG", "FSR FG" }, 0),
+        DynamicResolutionScaling = { t = "Bool", value = false },
+        TextureQuality = listVar({ "Low", "Medium", "High" }, 2),
+    },
+    ["/graphics/advanced"] = {
+        ScreenSpaceReflectionsQuality = listVar({ "Off", "Low", "Medium", "High", "Ultra", "Psycho" }, 4),
+        VolumetricFogResolution = listVar({ "Low", "Medium", "High", "Ultra" }, 3),
+        Anisotropy = { t = "IntList", values = { 1, 4, 8, 16 }, index = 3 },
+        ContactShadows = { t = "Bool", value = true },
+        CascadedShadowsRange = listVar({ "Low", "Medium", "High" }, 2),
+    },
+    ["/graphics/raytracing"] = { RayTracing = { t = "Bool", value = false }, RayTracedLighting = listVar({ "Off", "Medium", "Ultra", "Psycho" }, 1) },
+    ["/graphics/basic"] = { FieldOfView = { t = "Float", value = 100, min = 70, max = 120 } },
+    ["/video/display"] = {
+        VSync = listVar({ "UI-Settings-Video-QualitySetting-Off", "UI-Settings-Video-QualitySetting-On" }, 0),
+        MaximumFPS_OnOff = { t = "Bool", value = false },
+        MaximumFPS_Value = { t = "Int", value = 30, min = 30, max = 300 },
+        Resolution = listVar({ "1920x1080", "3440x1440" }, 1),
+        ReflexMode = listVar({ "Disabled", "Enabled", "Enabled + Boost" }, 1),
+    },
+    ["/gameplay/performance"] = { CrowdDensity = { t = "NameList", values = { "Low", "Medium", "High" }, index = 2 } },
+}
+local function fakeVar(v)
+    return {
+        GetType = function() return { value = v.t } end,
+        GetValue = function() return v.value end,
+        SetValue = function(_, x)
+            if v.t == "Bool" then assert(type(x) == "boolean", "SetValue bool needs boolean") end
+            if v.t == "Int" or v.t == "Float" then assert(type(x) == "number", "SetValue number needs number") end
+            v.value = x; settingsState.pending = true
+        end,
+        GetIndex = function() return v.index end,
+        SetIndex = function(_, i)
+            assert(type(i) == "number" and i >= 0 and i < #v.values, "SetIndex out of range: " .. tostring(i))
+            v.index = i; settingsState.pending = true
+        end,
+        GetValues = function() local c = {} for i, x in ipairs(v.values) do c[i] = x end return c end,
+        GetMinValue = function() return v.min end,
+        GetMaxValue = function() return v.max end,
+    }
+end
+local fakeSettings = {
+    HasVar = function(_, g, n) return settingsVars[g] ~= nil and settingsVars[g][n] ~= nil end,
+    GetVar = function(_, g, n) local v = settingsVars[g] and settingsVars[g][n]; assert(v, "GetVar on missing var " .. g .. "/" .. n); return fakeVar(v) end,
+    NeedsConfirmation = function() return settingsState.pending end,
+    ConfirmChanges = function() settingsState.pending = false; settingsState.confirms = settingsState.confirms + 1 end,
+    RejectChanges = function() settingsState.pending = false; settingsState.rejects = settingsState.rejects + 1 end,
+    NeedsRestartToApply = function() return false end,
+    NeedsLoadLastCheckpoint = function() return false end,
+}
+
 -- Game state the mock exposes ---------------------------------------------------------------------
 local state = { mounted = true, playerPresent = true }
 
@@ -80,6 +141,8 @@ Game = obj({
         end,
     }, "vs") end,
     GetLocalizedTextByKey = function(k) return "Item " .. tostring(k) end,
+    GetSettingsSystem = function() return fakeSettings end,
+    NameToString = function(n) return tostring(n) end,
 }, "Game")
 
 PlayerDevelopmentSystem = obj({ GetInstance = function() return obj({
@@ -194,6 +257,8 @@ ImGui = setmetatable({
     GetFrameHeight = function() return 22 end,
     GetWindowDrawList = function() return {} end,
     GetColorU32 = function(r, g, b, a) assert(type(a) == "number", "GetColorU32 alpha") return 0 end,
+    PlotLines = function(l, values, n) assert(type(values) == "table" and n == #values, "PlotLines values") end,
+    CollapsingHeader = function() return true end,
     ProgressBar = function(f) assert(type(f) == "number", "ProgressBar fraction") end,
 }, { __index = function(_, k) return function() return false end end })
 
@@ -202,7 +267,7 @@ ImGuiStyleVar = setmetatable({}, { __index = function(_, k) return k end })
 ImGuiCond = setmetatable({}, { __index = function() return 1 end })
 local bit = 1
 local function flags() return setmetatable({}, { __index = function(t, k) bit = bit * 2; rawset(t, k, bit); return bit end }) end
-ImGuiWindowFlags, ImGuiTableFlags, ImGuiTableColumnFlags, ImGuiInputTextFlags = flags(), flags(), flags(), flags()
+ImGuiWindowFlags, ImGuiTableFlags, ImGuiTableColumnFlags, ImGuiInputTextFlags, ImGuiTreeNodeFlags = flags(), flags(), flags(), flags(), flags()
 
 -- Run (through the loader, from a folder laid out like the game's mod folder) ------------------------
 local function guarded(label, fn, ...)
@@ -241,7 +306,7 @@ end
 guarded("onOverlayOpen", events.onOverlayOpen)
 for i = 1, 10 do frame() end
 
-local pages = { "player", "combat", "progression", "inventory", "vehicles", "world", "teleport", "settings" }
+local pages = { "player", "combat", "progression", "inventory", "vehicles", "world", "teleport", "graphics", "settings" }
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
@@ -271,6 +336,44 @@ for id, h in pairs(hotkeys) do guarded("hotkey " .. id, h.fn) end
 for i = 1, 3 do frame() end
 for _, o in ipairs(observers) do
     guarded("observer " .. o[1] .. "." .. o[2], o[3], magic("this"), magic("arg2"), function() return true end)
+end
+
+-- Graphics: presets, undo, FPS counter, benchmark ------------------------------------------------------
+do
+    local G = M("modules/pages/graphics")
+    local F = M("modules/features")
+    F.Set("fps", true)
+    for i = 1, 120 do frame(1 / 72) end           -- ~1.7 s of 72 fps
+    local before = settingsVars["/graphics/presets"].DLSS.index
+    G.ApplyPreset("balanced")
+    check(settingsVars["/graphics/presets"].ResolutionScaling.values[settingsVars["/graphics/presets"].ResolutionScaling.index + 1] == "DLSS", "preset: upscaler set to DLSS")
+    check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Balanced", "preset: DLSS Balanced")
+    check(settingsVars["/graphics/presets"].DLSS_BackendPreset.index == 1, "preset: Transformer model")
+    check(settingsVars["/graphics/presets"].DLSSFrameGen.value == true, "preset: frame generation on")
+    check(settingsVars["/graphics/advanced"].ScreenSpaceReflectionsQuality.index == 3, "preset: SSR High")
+    check(settingsVars["/graphics/advanced"].Anisotropy.index == 3, "preset: 16x anisotropy (int list)")
+    check(settingsState.confirms >= 1 and not settingsState.pending, "preset confirmed changes")
+    M("modules/pages/graphics").ApplyPreset("performance")
+    check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Performance", "second preset applied")
+    G.Undo()
+    check(settingsVars["/graphics/presets"].DLSS.index == before, "undo restored the ORIGINAL DLSS mode (from before the first preset)")
+    check(settingsVars["/graphics/presets"].ResolutionScaling.index == 0, "undo restored upscaler Off")
+    check(settingsVars["/graphics/advanced"].ScreenSpaceReflectionsQuality.index == 4, "undo restored SSR Ultra")
+    check(settingsVars["/graphics/presets"].DLSSFrameGen.value == false, "undo restored frame gen off")
+    G.StartBenchmark()
+    for i = 1, 25 * 60 do guarded("onUpdate", events.onUpdate, 1 / 60) end
+    local res = M("modules/config").data.values.benchmarks
+    check(res and #res == 1, "benchmark recorded one result")
+    if res and res[1] then
+        check(math.abs(res[1].avg - 60) < 1, "benchmark avg ~60 fps (got " .. string.format("%.1f", res[1].avg) .. ")")
+    end
+    M("modules/config").data.settings.lastPage = "graphics"
+    clickAll = true; frame(); clickAll = false; frame()
+    frame()
+    G.DumpOptions()
+    local f = io.open("graphics_options.json", "r")
+    check(f ~= nil, "graphics options dump written")
+    if f then f:close() end
 end
 
 -- Hot reload: good build ------------------------------------------------------------------------------

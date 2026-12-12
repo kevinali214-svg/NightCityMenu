@@ -15,6 +15,7 @@ local Combat = require("modules/pages/combat")
 local Inventory = require("modules/pages/inventory")
 local Vehicles = require("modules/pages/vehicles")
 local Teleport = require("modules/pages/teleport")
+local Graphics = require("modules/pages/graphics")
 
 Core.config = Config.Load()
 Theme.Select(Config.data.settings.theme)
@@ -47,6 +48,8 @@ hotkey("panic", "PANIC: disable every feature", Features.DisableAll)
 registerForEvent("onInit", function()
     Features.Init()
     Core.OnSessionStart(Features.OnSession)
+    -- Record which graphics options this game version offers (lets presets be tuned to it).
+    Core.OnSessionStart(Graphics.DumpOptions)
     -- The player's entity ID can be identical across loads, so a fresh attach forces a new session.
     Observe("PlayerPuppet", "OnGameAttached", function() Core.sessionKey = nil end)
     Core.Log("info", "Night City Menu " .. Core.version .. " loaded (" .. #Features.list .. " toggles)")
@@ -60,6 +63,7 @@ end)
 
 registerForEvent("onUpdate", function(dt)
     Core.time = Core.time + dt
+    Graphics.Update(dt)
     Core.UpdateSession()
     Features.Update(dt)
     Inventory.Update()
@@ -72,6 +76,7 @@ end)
 registerForEvent("onDraw", function()
     if Core.overlayOpen then UI.DrawMain() end
     UI.DrawHud()
+    Core.TryQuiet("fps overlay", Graphics.DrawOverlay)
     UI.DrawToasts()
 end)
 
