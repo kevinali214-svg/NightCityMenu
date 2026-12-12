@@ -26,7 +26,8 @@ local PAGES = {
     { id = "vehicles",    icon = "=>", title = "Vehicles",    blurb = "Repair, protect and unlock vehicles.",       actions = Vehicles.Draw, actionsFirst = true },
     { id = "world",       icon = "**", title = "World",       blurb = "Time of day, slow motion and weather.",      actions = World.DrawActions, actionsFirst = true },
     { id = "teleport",    icon = "<>", title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
-    { id = "graphics",    icon = "##", title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
+    -- Never use "##" as an icon: ImGui hides everything after it in a label.
+    { id = "graphics",    icon = "^^",title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
     { id = "settings",    icon = "::", title = "Settings",    blurb = "Look & feel, HUD, hotkeys, diagnostics." },
 }
 
@@ -210,7 +211,10 @@ local function DrawSidebar()
         local label = string.format(" %s  %s", page.icon, page.title)
         local selected = page == current and UI.search == ""
         if selected then ImGui.PushStyleColor(ImGuiCol.Text, p.accent[1], p.accent[2], p.accent[3], 1) end
-        if ImGui.Selectable(label .. "##nav" .. page.id, selected, 0, 0, 26) then
+        -- CET's Selectable returns the new *selected* state, not "was clicked": the current page
+        -- returns true every frame. A click is the frame where the state flips.
+        local state = ImGui.Selectable(label .. "##nav" .. page.id, selected, 0, 0, 26)
+        if state ~= selected and (page ~= current or UI.search ~= "") then
             Config.data.settings.lastPage = page.id
             UI.search = ""
             Config.Touch()

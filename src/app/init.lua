@@ -50,6 +50,7 @@ registerForEvent("onInit", function()
     Core.OnSessionStart(Features.OnSession)
     -- Record which graphics options this game version offers (lets presets be tuned to it).
     Core.OnSessionStart(Graphics.DumpOptions)
+    Core.OnSessionStart(Graphics.LogState)
     -- The player's entity ID can be identical across loads, so a fresh attach forces a new session.
     Observe("PlayerPuppet", "OnGameAttached", function() Core.sessionKey = nil end)
     Core.Log("info", "Night City Menu " .. Core.version .. " loaded (" .. #Features.list .. " toggles)")

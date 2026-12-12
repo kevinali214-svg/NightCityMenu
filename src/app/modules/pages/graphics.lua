@@ -141,8 +141,18 @@ local function Write(group, name, value)
     if r.kind == "bool" then
         r.var:SetValue(value == true)
     elseif r.kind == "list" then
-        local idx = type(value) == "number" and value or FindOption(r.options, value)
-        if idx == nil then return false, "no option '" .. tostring(value) .. "'" end
+        local idx
+        if type(value) == "number" then
+            idx = value
+        elseif type(value) == "table" then            -- first choice that this game/PC offers
+            for _, choice in ipairs(value) do
+                idx = FindOption(r.options, choice)
+                if idx then break end
+            end
+        else
+            idx = FindOption(r.options, value)
+        end
+        if idx == nil then return false, "no option '" .. tostring(type(value) == "table" and value[1] or value) .. "'" end
         r.var:SetIndex(idx)
     elseif r.kind == "int" or r.kind == "float" then
         r.var:SetValue(value)
@@ -157,6 +167,18 @@ local function Pending()
     return ok and v
 end
 
+---One line describing frame generation as the game currently has it (for the log).
+local function FrameGenState()
+    local kind, fg = Read("/graphics/presets", "FrameGeneration"), Read("/graphics/presets", "DLSSFrameGen")
+    return string.format("frame generation type=%s, DLSS switch=%s",
+        kind and Pretty(kind.value) or "?", fg and tostring(fg.value) or "?")
+end
+
+---Writes the game's settings file now instead of only when its own settings screen closes.
+local function SaveUserSettings()
+    return pcall(function() GetSingleton("inkMenuScenario"):GetSystemRequestsHandler():RequestSaveUserSettings() end)
+end
+
 function Graphics.Apply(silent)
     return Core.Try("Apply graphics", function()
         local ss = Settings()
@@ -165,12 +187,18 @@ function Graphics.Apply(silent)
         pcall(function() restart = ss:NeedsRestartToApply() end)
         pcall(function() reload = ss:NeedsLoadLastCheckpoint() end)
         if restart then
-            Core.Notify("Graphics applied. Some changes need a game restart.", "warn")
+            -- Settings that need a restart (frame generation is one) are only kept once the game's own
+            -- "restart required" prompt has been confirmed. Without it the game quietly drops them.
+            local asked = pcall(function() ss:RequestNeedsRestartDialog() end)
+            Core.Log("info", "Restart-required change: game prompt " .. (asked and "requested" or "NOT available") .. "; " .. FrameGenState())
+            Core.Notify("Close this overlay (~), CONFIRM the game's restart prompt, then restart the game.", "warn")
         elseif reload then
             Core.Notify("Graphics applied. Some changes need a reload of the last save.", "warn")
         elseif not silent then
             Core.Notify("Graphics settings applied.")
         end
+        local saved = SaveUserSettings()
+        if not saved then Core.Log("warn", "Could not ask the game to save its settings file.") end
     end)
 end
 
@@ -194,7 +222,7 @@ local SECTIONS = {
         { P, "DLSS_BackendPreset", "DLSS model", tip = "Transformer looks noticeably sharper than Legacy for a few % FPS. Transformer2 is newer and heavier on 40-series cards." },
         { P, "DLSS_NewSharpness", "DLSS sharpness" },
         { P, "DLSSFrameGen", "DLSS Frame Generation", cost = "huge", tip = "Roughly doubles displayed FPS. Needs Windows hardware GPU scheduling on." },
-        { P, "FrameGeneration", "FSR3 frame generation", tip = "AMD's version. On an RTX card use DLSS Frame Generation above instead." },
+        { P, "FrameGeneration", "Frame generation type", tip = "Pick DLSS on an RTX card (needs Windows hardware GPU scheduling). Off here also turns DLSS Frame Generation off." },
         { D, "ReflexMode", "NVIDIA Reflex", tip = "Lowers input lag. Keep Enabled (forced on with Frame Generation)." },
         { P, "DynamicResolutionScaling", "Dynamic resolution", tip = "Leave off when using DLSS." },
     } },
@@ -245,16 +273,16 @@ local SECTIONS = {
     } },
 }
 
--- Balanced quality for an RTX 4060 (8 GB) at 3440x1440: DLSS Balanced (Transformer) + Frame Generation,
+-- Balanced quality for an RTX 4060 (8 GB) at 3440x1440: DLSS Balanced (Transformer), no frame generation,
 -- the expensive-but-subtle effects lowered, everything you notice kept high. Raster only.
+-- Measured 2026-12-12: 83 real FPS without frame generation vs 51 real (~100 shown) with it, so it is off here.
 local PRESETS = {
     {
         id = "balanced", name = "Balanced quality",
-        blurb = "RTX 4060 @ 3440x1440: DLSS Balanced + Frame Generation, high textures and shadows, costly effects trimmed.",
+        blurb = "RTX 4060 @ 3440x1440: DLSS Balanced, no frame generation, high textures and shadows, costly effects trimmed.",
         values = {
             { P, "ResolutionScaling", "DLSS" }, { P, "DLSS", "Balanced" }, { P, "DLSS_BackendPreset", "Transformer" },
-            -- NVIDIA frame generation is the DLSSFrameGen switch; "FrameGeneration" only selects FSR3's version.
-            { P, "DLSSFrameGen", true }, { P, "FrameGeneration", "Off" }, { P, "DynamicResolutionScaling", false },
+            { P, "DLSSFrameGen", false }, { P, "FrameGeneration", "Off" }, { P, "DynamicResolutionScaling", false },
             { D, "ReflexMode", "Enabled" }, { D, "VSync", "Off" }, { D, "MaximumFPS_OnOff", false },
             { P, "TextureQuality", "High" },
             { A, "ScreenSpaceReflectionsQuality", "High" }, { A, "VolumetricFogResolution", "Medium" },
@@ -270,7 +298,7 @@ local PRESETS = {
     },
     {
         id = "quality", name = "Quality + RT reflections",
-        blurb = "Same as Balanced, with DLSS Quality and ray-traced reflections only. Lower FPS, best looks that stay playable.",
+        blurb = "Same as Balanced, with DLSS Quality and ray-traced reflections only. Much lower FPS (about 36 measured).",
         base = "balanced",
         values = {
             { P, "DLSS", "Quality" }, { RT, "RayTracing", true }, { RT, "RayTracedReflections", true },
@@ -282,8 +310,13 @@ local PRESETS = {
         blurb = "DLSS Performance + Frame Generation and medium effects, for high-refresh play.",
         base = "balanced",
         values = {
+            -- NVIDIA frame generation: with Windows GPU scheduling on, the "FrameGeneration" list offers
+            -- "DLSS" and choosing "Off" there switches DLSSFrameGen back off. Without it the list only
+            -- has Off/FSR3 and the DLSSFrameGen switch is all there is.
+            { P, "DLSSFrameGen", true }, { P, "FrameGeneration", { "DLSS", "Off" } },
             { P, "DLSS", "Performance" }, { A, "ScreenSpaceReflectionsQuality", "Medium" },
-            { A, "VolumetricFogResolution", "Low" }, { A, "VolumetricCloudsQuality", "Low" },
+            -- Volumetric clouds have no "Low" in this game (Off/Medium/High/Ultra): Medium comes from the base.
+            { A, "VolumetricFogResolution", "Low" },
             { A, "CascadedShadowsResolution", "Low" }, { A, "LocalShadowsQuality", "Low" }, { A, "MirrorQuality", "Low" },
         },
     },
@@ -365,15 +398,26 @@ end
 local BENCH_SECONDS = 20
 local benchName = ""
 
+---True when NVIDIA or FSR frame generation is really selected.
+local function FrameGenOn()
+    local kind = Read(P, "FrameGeneration")
+    if kind and kind.kind == "list" and kind.value ~= nil then
+        local hasDlss = FindOption(kind.options, "DLSS") ~= nil
+        if Pretty(kind.value) ~= "Off" then return true end
+        if hasDlss then return false end              -- the list is in charge when it offers DLSS
+    end
+    local fg = Read(P, "DLSSFrameGen")
+    return (fg and fg.value == true) or false
+end
+
 local function SettingsSummary()
     local parts = {}
     local up = Read(P, "ResolutionScaling")
     local dl = Read(P, "DLSS")
-    local fg = Read(P, "DLSSFrameGen")
     local rt = Read(RT, "RayTracing")
     if up then table.insert(parts, Pretty(up.value)) end
     if dl and up and tostring(up.value):find("DLSS") then table.insert(parts, Pretty(dl.value)) end
-    if fg then table.insert(parts, fg.value and "FG on" or "FG off") end
+    table.insert(parts, FrameGenOn() and "FG on" or "FG off")
     if rt then table.insert(parts, rt.value and "RT on" or "RT off") end
     return table.concat(parts, ", ")
 end
@@ -423,11 +467,6 @@ local function FpsColor(fps)
     if fps >= target then return { 0.35, 0.95, 0.45, 1 } end
     if fps >= target * 0.75 then return { 1, 0.8, 0.2, 1 } end
     return { 1, 0.3, 0.3, 1 }
-end
-
-local function FrameGenOn()
-    local fg = Read(P, "DLSSFrameGen")
-    return fg and fg.value == true
 end
 
 local fgCache = { t = -10, on = false }
@@ -525,14 +564,14 @@ local function DrawPresets(now)
     local active = Config.data.values.graphicsPreset
     for _, p in ipairs(PRESETS) do
         local pressed
-        if active == p.id then pressed = W.Primary(p.name .. "##preset", 200) else pressed = W.Button(p.name .. "##preset", 200) end
+        if active == p.id then pressed = W.Primary(p.name .. "##preset", 250) else pressed = W.Button(p.name .. "##preset", 250) end
         if pressed then Graphics.ApplyPreset(p.id) end
         ImGui.SameLine()
         W.Wrapped(p.blurb)
     end
     local hasUndo = Config.data.values.graphicsUndo ~= nil
     W.BeginDisabled(not hasUndo)
-    if W.Confirm("gfxundo", "Undo: restore my original settings", now, 280) then Graphics.Undo() end
+    if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Graphics.Undo() end
     W.EndDisabled(not hasUndo)
     W.Tooltip("Your settings from before the first preset were saved and can be restored exactly.")
 end
@@ -630,6 +669,11 @@ function Graphics.Draw(now)
 end
 
 ---Writes every available option list to graphics_options.json (for tuning presets to this game version).
+---Logged at every session start: shows whether frame generation survived the restart.
+function Graphics.LogState()
+    Core.Log("info", "Graphics: " .. SettingsSummary() .. "; " .. FrameGenState())
+end
+
 function Graphics.DumpOptions()
     local out = {}
     for _, s in ipairs(SECTIONS) do

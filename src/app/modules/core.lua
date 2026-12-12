@@ -25,6 +25,11 @@ local MAX_LOG = 200
 function Core.Log(kind, text)
     table.insert(Core.log, { t = os.date("%H:%M:%S"), kind = kind, text = text })
     if #Core.log > MAX_LOG then table.remove(Core.log, 1) end
+    -- CET buffers its own log file until the game exits; this one is readable while playing.
+    pcall(function()
+        local f = io.open("live.log", "a")
+        if f then f:write(os.date("%Y-%m-%d %H:%M:%S") .. " " .. kind .. " " .. tostring(text) .. "\n") f:close() end
+    end)
     if kind == "error" then
         spdlog.error("[NightCityMenu] " .. text)
     else

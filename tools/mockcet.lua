@@ -26,7 +26,7 @@ local function obj(fields, name)
 end
 
 -- Fake game settings system (mirrors the shape of UserSettings.json) -----------------------------------
-local settingsState = { pending = false, confirms = 0, rejects = 0 }
+local settingsState = { pending = false, confirms = 0, rejects = 0, restart = false, restartDialogs = 0, saves = 0 }
 local function listVar(values, index) return { t = "StringList", values = values, index = index } end
 local settingsVars = {
     ["/graphics/presets"] = {
@@ -35,7 +35,7 @@ local settingsVars = {
         DLSS_BackendPreset = listVar({ "Legacy", "Transformer" }, 0),
         DLSS_NewSharpness = { t = "Float", value = 0.0, min = 0, max = 1 },
         DLSSFrameGen = { t = "Bool", value = false },
-        FrameGeneration = listVar({ "Off", "DLSS FG", "FSR FG" }, 0),
+        FrameGeneration = (function() local v = listVar({ "Off", "DLSS", "FSR3" }, 0); v.restart = true; return v end)(),   -- as on 2.51 with GPU scheduling on
         DynamicResolutionScaling = { t = "Bool", value = false },
         TextureQuality = listVar({ "Low", "Medium", "High" }, 2),
     },
@@ -69,6 +69,7 @@ local function fakeVar(v)
         GetIndex = function() return v.index end,
         SetIndex = function(_, i)
             assert(type(i) == "number" and i >= 0 and i < #v.values, "SetIndex out of range: " .. tostring(i))
+            if v.restart and v.index ~= i then settingsState.restart = true end   -- like frame generation in the game
             v.index = i; settingsState.pending = true
         end,
         GetValues = function() local c = {} for i, x in ipairs(v.values) do c[i] = x end return c end,
@@ -82,7 +83,8 @@ local fakeSettings = {
     NeedsConfirmation = function() return settingsState.pending end,
     ConfirmChanges = function() settingsState.pending = false; settingsState.confirms = settingsState.confirms + 1 end,
     RejectChanges = function() settingsState.pending = false; settingsState.rejects = settingsState.rejects + 1 end,
-    NeedsRestartToApply = function() return false end,
+    NeedsRestartToApply = function() return settingsState.restart end,
+    RequestNeedsRestartDialog = function() settingsState.restart = false; settingsState.restartDialogs = settingsState.restartDialogs + 1 end,
     NeedsLoadLastCheckpoint = function() return false end,
 }
 
@@ -120,6 +122,12 @@ local function fakeRecord(i)
 end
 
 local gameTime = obj({ Hours = function() return 13 end, Minutes = function() return 37 end }, "gameTime")
+
+GetSingleton = function(name)
+    return { GetSystemRequestsHandler = function() return {
+        RequestSaveUserSettings = function() settingsState.saves = settingsState.saves + 1 end,
+    } end }
+end
 
 Game = obj({
     GetPlayer = function() return state.playerPresent and player or nil end,
@@ -203,6 +211,7 @@ end
 -- ImGui mock with stack checking ---------------------------------------------------------------------
 local stacks = { window = 0, child = 0, color = 0, var = 0, id = 0, table = 0, group = 0, disabled = 0, indent = 0 }
 local clickAll = false
+local clickLabel = nil   -- click exactly one Selectable
 local function push(k) stacks[k] = stacks[k] + 1 end
 local function pop(k, n)
     stacks[k] = stacks[k] - (n or 1)
@@ -237,7 +246,13 @@ ImGui = setmetatable({
     Button = function(l, ...) checkArgs("Button", l, ...) labelsSeen[tostring(l)] = true return clickAll end,
     SmallButton = function(l) labelsSeen[tostring(l)] = true return clickAll end,
     InvisibleButton = function() return clickAll end,
-    Selectable = function(l) labelsSeen[tostring(l)] = true return clickAll end,
+    -- Like CET: returns the selected state after the call (flipped by a click), not "pressed".
+    -- "Click everything" skips the sidebar (##nav) so each page's own controls really get clicked.
+    Selectable = function(l, sel)
+        l = tostring(l); labelsSeen[l] = true; sel = sel and true or false
+        if clickLabel == l or (clickAll and not l:find("##nav", 1, true)) then return not sel end
+        return sel
+    end,
     Checkbox = function(l, v) assert(type(v) == "boolean", "Checkbox value must be boolean: " .. l) return (clickAll and not v) or v, clickAll end,
     SliderInt = function(l, v, a, b) assert(type(v) == "number", "SliderInt value " .. l) return v, false end,
     SliderFloat = function(l, v) assert(type(v) == "number", "SliderFloat value " .. l) return v, false end,
@@ -317,6 +332,26 @@ local function visitAll(click)
     end
 end
 visitAll(false)
+
+-- Sidebar navigation: clicking a page that is listed BEFORE the current one must switch to it.
+do
+    local cfg = M("modules/config").data.settings
+    cfg.lastPage = "settings"
+    frame()
+    clickLabel = " //  Player##navplayer"; frame(); clickLabel = nil
+    check(labelsSeen[" //  Player##navplayer"], "sidebar shows the Player entry")
+    check(cfg.lastPage == "player", "clicking Player in the sidebar switches page (got " .. tostring(cfg.lastPage) .. ")")
+    frame(); frame()
+    check(cfg.lastPage == "player", "page stays on Player on the following frames")
+    for _, pg in ipairs(pages) do
+        local found = false
+        for l in pairs(labelsSeen) do
+            if l:find("##nav" .. pg, 1, true) and l:match("^%s*%S+%s+%a") and not l:match("^[^#]*##.*##") then found = true end
+        end
+        check(found, "sidebar label for '" .. pg .. "' is visible (no '##' in the icon)")
+    end
+end
+
 visitAll(true)
 for i = 1, 5 do frame() end   -- let any reload requested by a clicked "Reload now" happen
 M("modules/config").data.settings.lastPage = "inventory"
@@ -344,22 +379,30 @@ do
     local F = M("modules/features")
     F.Set("fps", true)
     for i = 1, 120 do frame(1 / 72) end           -- ~1.7 s of 72 fps
+    -- The click-everything pass above applied presets from the page itself: go back to the originals.
+    if M("modules/config").data.values.graphicsUndo then G.Undo() end
     local before = settingsVars["/graphics/presets"].DLSS.index
     G.ApplyPreset("balanced")
     check(settingsVars["/graphics/presets"].ResolutionScaling.values[settingsVars["/graphics/presets"].ResolutionScaling.index + 1] == "DLSS", "preset: upscaler set to DLSS")
     check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Balanced", "preset: DLSS Balanced")
     check(settingsVars["/graphics/presets"].DLSS_BackendPreset.index == 1, "preset: Transformer model")
-    check(settingsVars["/graphics/presets"].DLSSFrameGen.value == true, "preset: frame generation on")
+    check(settingsVars["/graphics/presets"].DLSSFrameGen.value == false, "Balanced preset: frame generation off")
+    check(settingsVars["/graphics/presets"].FrameGeneration.index == 0, "Balanced preset: frame generation type Off")
     check(settingsVars["/graphics/advanced"].ScreenSpaceReflectionsQuality.index == 3, "preset: SSR High")
     check(settingsVars["/graphics/advanced"].Anisotropy.index == 3, "preset: 16x anisotropy (int list)")
     check(settingsState.confirms >= 1 and not settingsState.pending, "preset confirmed changes")
+    check(settingsState.saves >= 1, "settings file save was requested")
     M("modules/pages/graphics").ApplyPreset("performance")
+    check(settingsVars["/graphics/presets"].DLSSFrameGen.value == true, "Max FPS preset: frame generation on")
+    check(settingsVars["/graphics/presets"].FrameGeneration.index == 1, "Max FPS preset: frame generation type set to DLSS (Off would switch it back off)")
+    check(settingsState.restartDialogs >= 1 and not settingsState.restart, "restart-required change (frame generation) went through the game's restart prompt")
     check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Performance", "second preset applied")
     G.Undo()
     check(settingsVars["/graphics/presets"].DLSS.index == before, "undo restored the ORIGINAL DLSS mode (from before the first preset)")
     check(settingsVars["/graphics/presets"].ResolutionScaling.index == 0, "undo restored upscaler Off")
     check(settingsVars["/graphics/advanced"].ScreenSpaceReflectionsQuality.index == 4, "undo restored SSR Ultra")
     check(settingsVars["/graphics/presets"].DLSSFrameGen.value == false, "undo restored frame gen off")
+    check(settingsVars["/graphics/presets"].FrameGeneration.index == 0, "undo restored frame generation type Off")
     G.StartBenchmark()
     for i = 1, 25 * 60 do guarded("onUpdate", events.onUpdate, 1 / 60) end
     local res = M("modules/config").data.values.benchmarks
