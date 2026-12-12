@@ -637,7 +637,7 @@ do
         world.noGround = true
         local g0 = world.groundQueries
         E.Request("npc", "Character.Judy", "Judy"); run(2)
-        check(world.groundQueries >= g0 + 4, "with no ground at the first spot, closer spots are tried")
+        check(world.groundQueries >= g0 + 5, "with no ground at the first spot, closer spots are tried")
         check(E.Count("npc") == 4, "...and the NPC still spawns (next to the player)")
         world.noGround = false
         E.Despawn(E.list[#E.list], true); run(0.5)

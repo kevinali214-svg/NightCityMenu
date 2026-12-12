@@ -113,11 +113,14 @@ local function GroundAt(pos, reference)
         local probe = Vector4.new(pos.x, pos.y, pos.z + 1.0, 1)
         return Game.GetAINavigationSystem():GetNearestNavmeshPointBelowOnlyHumanNavmesh(probe, 1.0, 5)
     end)
-    if not ok or point == nil then return nil end
+    if not ok then return nil, "lookup failed: " .. tostring(point) end
+    if point == nil then return nil, "lookup returned nothing" end
     local okXyz, x, y, z = pcall(function() return point.x, point.y, point.z end)
-    if not okXyz or type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return nil end
-    if x == 0 and y == 0 and z == 0 then return nil end                 -- "nothing found"
-    if math.abs(z - reference.z) > 6 then return nil end                -- a different floor
+    if not okXyz or type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+        return nil, "lookup returned an unexpected value (" .. tostring(point) .. ")"
+    end
+    if x == 0 and y == 0 and z == 0 then return nil, "no walkable ground at that point" end
+    if math.abs(z - reference.z) > 6 then return nil, string.format("nearest ground is %.0f m above/below", z - reference.z) end
     return Vector4.new(x, y, z, 1)
 end
 
@@ -125,12 +128,14 @@ end
 ---first choice has none. Returns the position and whether ground was found.
 local function NpcSpot(player, distance, side)
     local here = player:GetWorldPosition()
-    for _, d in ipairs({ distance, distance * 0.6, 1.2, 0.6 }) do
-        local spot = GroundAt(InFront(player, d, d == distance and side or 0, 0), here)
+    local why
+    for _, d in ipairs({ distance, distance * 0.6, 1.2, 0.6, 0 }) do
+        local spot, reason = GroundAt(InFront(player, d, d == distance and side or 0, 0), here)
         if spot then return spot, true end
+        why = reason
     end
     -- No ground information at all: right next to the player, who is standing on something.
-    return InFront(player, 0.8, 0, 0), false
+    return InFront(player, 0.8, 0, 0), false, why
 end
 
 local function Facing(yaw)
@@ -186,10 +191,12 @@ local function CreateNow(req)
     else
         -- A loose row in front of the player, facing them.
         local side = ((req.slot % 5) - 2) * 1.2
-        local spot, grounded = NpcSpot(player, 3 + math.floor(req.slot / 5) * 1.5, side)
+        local spot, grounded, why = NpcSpot(player, 3 + math.floor(req.slot / 5) * 1.5, side)
         spec.position = spot
         spec.orientation = Facing(yaw + 180)
-        if not grounded then Core.Log("warn", "No walkable ground found near you for " .. req.label .. "; spawned next to you instead") end
+        if not grounded then
+            Core.Log("warn", "No walkable ground found near you for " .. req.label .. " (" .. tostring(why) .. "); spawned next to you instead")
+        end
     end
 
     local id = sys:CreateEntity(spec)
@@ -304,7 +311,7 @@ function E.BringToPlayer(npc)
     local player = Core.Player()
     if not player then return false end
     local cmd = NewObject("handle:AITeleportCommand")
-    cmd.position = NpcSpot(player, 1.5, 0)
+    cmd.position = (NpcSpot(player, 1.5, 0))
     cmd.rotation = player:GetWorldYaw() + 180
     cmd.doNavTest = false
     return Send(npc, cmd)
