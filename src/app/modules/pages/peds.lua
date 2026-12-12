@@ -247,7 +247,8 @@ end
 local function DrawVehicleActions(d, now)
     W.Section("Vehicle")
     Row({
-        { "Unlock doors", function() Peds.Do("Unlocked", E.UnlockVehicle, "vehicle") end, primary = true },
+        { "Get in", function() Peds.Do("Getting in", E.EnterVehicle, "vehicle") end, primary = true },
+        { "Unlock doors", function() Peds.Do("Unlocked", E.UnlockVehicle, "vehicle") end },
         { "Repair", function() Peds.Do("Repaired", function(v) v.vehicleComponent:RepairVehicle() end, "vehicle") end },
         { d.invulnerable and "Make fragile" or "Invulnerable", function()
             Peds.Do("Invulnerability toggled", function(v) return E.SetInvulnerable(v, not E.IsInvulnerable(v)) end, "vehicle")

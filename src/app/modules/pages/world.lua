@@ -43,7 +43,11 @@ Features.Define({
     id = "freezetime", page = "world", group = "Time",
     name = "Freeze time of day",
     desc = "The clock stops: the sky, lighting and NPC schedules stay where they are.",
-    enable = function() World.frozenStamp = nil end,
+    enable = function()
+        World.frozenStamp = nil
+        local tl = Features.byId.timelapse
+        if tl and tl.enabled then Features.Set(tl, false, true) end
+    end,
     tick = 1,
     update = function()
         local ts = Game.GetTimeSystem()
@@ -54,6 +58,35 @@ Features.Define({
         end
     end,
 })
+
+local lapse
+lapse = Features.Define({
+    id = "timelapse", page = "world", group = "Time",
+    name = "Time lapse",
+    desc = "The clock runs fast: watch the sun, sky and street life roll through the day.",
+    enable = function()
+        lapse.last, lapse.carry = Core.time, 0
+        if Features.byId.freezetime.enabled then Features.Set("freezetime", false, true) end
+    end,
+    tick = 0.1,
+    update = function()
+        local elapsed = math.min(Core.time - (lapse.last or Core.time), 1)
+        lapse.last = Core.time
+        if Features.byId.freezetime.enabled then return end
+        local add = (lapse.carry or 0) + elapsed * Config.data.values.timeLapse * 60
+        local whole = math.floor(add)
+        lapse.carry = add - whole
+        if whole > 0 then
+            local ts = Game.GetTimeSystem()
+            ts:SetGameTimeBySeconds(math.floor(ts:GetGameTimeStamp()) + whole)
+        end
+    end,
+})
+lapse.draw = function()
+    ImGui.SetNextItemWidth(240)
+    local v, used = ImGui.SliderInt("Speed##lapse", Config.data.values.timeLapse, 1, 60, "%d game min / s")
+    if used and type(v) == "number" then Config.data.values.timeLapse = v; Config.Touch() end
+end
 
 local slowmo = Features.Define({
     id = "slowmo", page = "world", group = "Time",

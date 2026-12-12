@@ -25,16 +25,20 @@ function Player.InstallDamageHook()
                 return
             end
 
-            local dm = Features.byId.damagemult
-            if dm and dm.enabled and not targetIsPlayer then
-                local instigator = hitEvent.attackData:GetInstigator()
-                if instigator and instigator:IsPlayer() then
-                    local mult = Config.data.values.damageMultiplier
-                    local values = hitEvent.attackComputed:GetAttackValues()
-                    for i, v in ipairs(values) do values[i] = v * mult end
-                    hitEvent.attackComputed:SetAttackValues(values)
-                end
+            if targetIsPlayer then return end
+            local instigator = hitEvent.attackData:GetInstigator()
+            if not (instigator and instigator:IsPlayer()) then return end
+
+            local dm, one = Features.byId.damagemult, Features.byId.onehit
+            local mult = (dm and dm.enabled) and Config.data.values.damageMultiplier or 1
+            if one and one.enabled then mult = mult * 1000 end
+            if mult ~= 1 then
+                local values = hitEvent.attackComputed:GetAttackValues()
+                for i, v in ipairs(values) do values[i] = v * mult end
+                hitEvent.attackComputed:SetAttackValues(values)
             end
+            -- Bullet effects (Combat page). Only notes the hit; the effect itself runs on the next update.
+            if Player.onPlayerHit then Player.onPlayerHit(hitEvent, target) end
         end)
     end)
 end
@@ -68,6 +72,30 @@ local function ModifierFeature(def)
         if player and def.enabled then def.enable(player) end
     end
     return Features.Define(def)
+end
+
+Player.ModifierFeature = ModifierFeature
+
+---A slider for a value a stat feature is built from. The feature is rebuilt when the slider is let go.
+function Player.TuneSlider(feature, label, key, min, max, fmt, isInt)
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used
+    if isInt then
+        v, used = ImGui.SliderInt(label, values[key], min, max, fmt)
+    else
+        v, used = ImGui.SliderFloat(label, values[key], min, max, fmt)
+    end
+    if used and type(v) == "number" then
+        values[key] = v
+        Config.Touch()
+        feature._retune = true
+    end
+    local active = ImGui.IsItemActive and ImGui.IsItemActive()
+    if feature._retune and not active then
+        feature._retune = false
+        feature.rebuild()
+    end
 end
 
 -- Survival ------------------------------------------------------------------------------------------
@@ -104,6 +132,138 @@ ModifierFeature({
     tick = 0.5,
     update = function(player) Core.RefillPools(player, { "Oxygen" }) end,
 })
+
+-- Movement ------------------------------------------------------------------------------------------
+
+local jump = ModifierFeature({
+    id = "superjump", page = "player", group = "Movement",
+    name = "Super jump",
+    desc = "Multiplies how high you jump. Pair it with No fall damage.",
+    modifiers = function() return { { "JumpHeight", "Multiplier", Config.data.values.jumpMultiplier } } end,
+})
+jump.draw = function() Player.TuneSlider(jump, "Jump height##jump", "jumpMultiplier", 1.5, 10, "x%.1f") end
+
+local run = ModifierFeature({
+    id = "runspeed", page = "player", group = "Movement",
+    name = "Run speed",
+    desc = "Multiplies how fast you walk and sprint.",
+    modifiers = function() return { { "MaxSpeed", "Multiplier", Config.data.values.speedMultiplier } } end,
+})
+run.draw = function() Player.TuneSlider(run, "Speed##run", "speedMultiplier", 1.2, 5, "x%.1f") end
+
+ModifierFeature({
+    id = "nofall", page = "player", group = "Movement",
+    name = "No fall damage",
+    desc = "Falls deal no damage. A drop from extreme height can still be fatal: use Invulnerability for those.",
+    modifiers = function() return { { "FallDamageReduction", "Additive", 100 } } end,
+})
+
+-- Noclip: the player is moved by teleporting a little every frame, in the direction the camera
+-- looks. Movement input is read from the game's own actions, so it follows your key bindings.
+local FLY_REASON = "NightCityMenuFly"
+local fly = { x = 0, y = 0, up = 0, down = 0, keys = {}, pos = nil }
+Player.fly = fly
+
+local function ResetFlyInput()
+    fly.x, fly.y, fly.up, fly.down, fly.keys = 0, 0, 0, 0, {}
+end
+
+local function ActionInfo(action)
+    local ok, name, kind, value = pcall(function()
+        return Game.NameToString(action:GetName(action)), action:GetType(action).value, action:GetValue(action)
+    end)
+    if ok then return name, kind, value end
+    ok, name, kind, value = pcall(function()
+        return Game.NameToString(ListenerAction.GetName(action)), ListenerAction.GetType(action).value,
+            ListenerAction.GetValue(action)
+    end)
+    if ok then return name, kind, value end
+    return nil
+end
+
+local FLY_KEYS = { Forward = true, Back = true, Left = true, Right = true }
+
+function Player.FlyAction(action)
+    local name, kind, value = ActionInfo(action)
+    if type(name) ~= "string" or type(kind) ~= "string" then return end
+    local pressed, released = kind == "BUTTON_PRESSED", kind == "BUTTON_RELEASED"
+    if name == "MoveX" or name == "MoveY" then
+        if kind == "AXIS_CHANGE" and type(value) == "number" then
+            if name == "MoveX" then fly.x = value else fly.y = value end
+        end
+    elseif FLY_KEYS[name] then
+        if pressed then fly.keys[name] = true elseif released then fly.keys[name] = nil end
+    elseif name == "Jump" then
+        if pressed then fly.up, fly.down = 1, 0 elseif released then fly.up = 0 end
+    elseif name == "ToggleCrouch" or name == "Crouch" then
+        if pressed then fly.down = 1 elseif released then fly.down = 0 end
+    end
+end
+
+local function Axis(value, plus, minus)
+    return Core.Clamp(value + (plus and 1 or 0) - (minus and 1 or 0), -1, 1)
+end
+
+local noclip = Features.Define({
+    id = "noclip", page = "player", group = "Movement",
+    name = "Noclip (fly)",
+    desc = "Fly through anything: move keys fly where the camera looks, Jump rises, Crouch sinks. "
+        .. "You cannot be killed while flying, or for a few seconds after you switch it off.",
+    init = function()
+        Observe("PlayerPuppet", "OnAction", function(_, action)
+            local f = Features.byId.noclip
+            if f and f.enabled then pcall(Player.FlyAction, action) end
+        end)
+    end,
+    enable = function(player)
+        ResetFlyInput()
+        fly.pos = nil
+        Game.GetGodModeSystem():AddGodMode(player:GetEntityID(), gameGodModeType.Immortal, FLY_REASON)
+    end,
+    disable = function()
+        ResetFlyInput()
+        fly.pos = nil
+        -- Stay protected while dropping back to the ground.
+        Core.After(6, "noclip landing", function()
+            local f, player = Features.byId.noclip, Core.Player()
+            if (f and f.enabled) or not player then return end
+            Game.GetGodModeSystem():RemoveGodMode(player:GetEntityID(), gameGodModeType.Immortal, FLY_REASON)
+        end)
+    end,
+    session = function() fly.pos = nil; ResetFlyInput() end,
+    update = function(player, dt)
+        if Core.cache.inVehicle then fly.pos = nil return end
+        if Core.overlayOpen then ResetFlyInput() end     -- keys released while the overlay has the keyboard are never seen
+
+        local here = player:GetWorldPosition()
+        local pos = fly.pos
+        -- Something else moved the player (a teleport, a cutscene): carry on from there.
+        if not pos or Core.Distance(pos, here) > 4 then
+            pos = { x = here.x, y = here.y, z = here.z }
+            fly.pos = pos
+        end
+
+        local mx = Axis(fly.x, fly.keys.Right, fly.keys.Left)
+        local my = Axis(fly.y, fly.keys.Forward, fly.keys.Back)
+        local mz = fly.up - fly.down
+        if mx ~= 0 or my ~= 0 or mz ~= 0 then
+            local cam = Game.GetCameraSystem()
+            local f, r = cam:GetActiveCameraForward(), cam:GetActiveCameraRight()
+            local step = Config.data.values.flySpeed * math.min(tonumber(dt) or 0, 0.1)
+            pos.x = pos.x + (f.x * my + r.x * mx) * step
+            pos.y = pos.y + (f.y * my + r.y * mx) * step
+            pos.z = pos.z + (f.z * my + r.z * mx + mz) * step
+        end
+        Game.GetTeleportationFacility():Teleport(player, Vector4.new(pos.x, pos.y, pos.z, 1),
+            EulerAngles.new(0, 0, player:GetWorldYaw()))
+    end,
+})
+noclip.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt("Fly speed##fly", values.flySpeed, 3, 80, "%d m/s")
+    if used and type(v) == "number" then values.flySpeed = v; Config.Touch() end
+end
 
 -- Cyberware & items ---------------------------------------------------------------------------------
 

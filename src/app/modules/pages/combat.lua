@@ -62,6 +62,13 @@ local function WeaponFeature(def)
     def.init = HookEquip
     def.enable = function(player) ApplyWeapon(def, player, ActiveWeaponId(player), true) end
     def.disable = function(player) ApplyWeapon(def, player, ActiveWeaponId(player), false) end
+    -- After a slider changed: take the old modifiers off the weapon in hand and put new ones on.
+    def.rebuild = function()
+        local player = Core.Player()
+        if player and def._mods then pcall(ApplyWeapon, def, player, ActiveWeaponId(player), false) end
+        def._mods = nil
+        if player and def.enabled then pcall(ApplyWeapon, def, player, ActiveWeaponId(player), true) end
+    end
     table.insert(weaponFeatures, def)
     return Features.Define(def)
 end
@@ -85,6 +92,164 @@ WeaponFeature({
         end
         return m
     end,
+})
+
+-- Weapon tuning: applies to the weapon in your hands, and to each weapon as you draw it ----------------
+
+local firerate = WeaponFeature({
+    id = "firerate", group = "Weapon tuning",
+    name = "Fire rate",
+    desc = "The weapon in your hands cycles faster. Turns a pistol into a machine pistol.",
+    modifiers = function() return { { "CycleTime", "Multiplier", 1 / math.max(1, Config.data.values.fireRate) } } end,
+})
+firerate.draw = function() Player.TuneSlider(firerate, "Faster##firerate", "fireRate", 1.5, 10, "x%.1f") end
+
+local multishot = WeaponFeature({
+    id = "multishot", group = "Weapon tuning",
+    name = "Extra projectiles",
+    desc = "Every shot fires extra projectiles, shotgun style, for the cost of one round.",
+    modifiers = function() return { { "ProjectilesPerShot", "Additive", Config.data.values.extraProjectiles } } end,
+})
+multishot.draw = function() Player.TuneSlider(multishot, "Extra per shot##multishot", "extraProjectiles", 1, 12, "+%d", true) end
+
+local bigmag = WeaponFeature({
+    id = "bigmag", group = "Weapon tuning",
+    name = "Bigger magazine",
+    desc = "Multiplies magazine size. Shows after the next reload.",
+    modifiers = function() return { { "MagazineCapacity", "Multiplier", Config.data.values.magMultiplier } } end,
+})
+bigmag.draw = function() Player.TuneSlider(bigmag, "Magazine##bigmag", "magMultiplier", 2, 10, "x%d", true) end
+
+WeaponFeature({
+    id = "fastreload", group = "Weapon tuning",
+    name = "Fast reload",
+    desc = "Reloads take a tenth of the time.",
+    modifiers = function() return { { "ReloadTime", "Multiplier", 0.1 }, { "EmptyReloadTime", "Multiplier", 0.1 } } end,
+})
+
+WeaponFeature({
+    id = "longrange", group = "Weapon tuning",
+    name = "Long range",
+    desc = "Five times the range before damage drops off.",
+    modifiers = function() return { { "Range", "Multiplier", 5 }, { "EffectiveRange", "Multiplier", 5 } } end,
+})
+
+-- Bullet effects -------------------------------------------------------------------------------------
+-- When one of your bullets damages somebody, something extra happens to them: a blast centred on the
+-- target, or a status effect. The hit is only noted inside the game's damage code; the effect itself
+-- runs on the next update, and at most a few times per second.
+
+Combat.EFFECTS = {
+    { "Frag explosion",   attack = "Attacks.FragGrenade",       radius = 4 },
+    { "Rocket explosion", attack = "Attacks.RocketExplosion",   radius = 5 },
+    { "EMP blast",        attack = "Attacks.EMPGrenadeCommon",  radius = 5 },
+    { "Fire blast",       attack = "Attacks.IncendiaryGrenade", radius = 4 },
+    { "Burning",          status = "BaseStatusEffect.Burning" },
+    { "Shock",            status = "BaseStatusEffect.Electrocuted" },
+    { "Poison",           status = "BaseStatusEffect.Poisoned" },
+    { "Bleeding",         status = "BaseStatusEffect.Bleeding" },
+    { "Stun",             status = "BaseStatusEffect.Stun" },
+    { "Knockdown",        status = "BaseStatusEffect.Knockdown" },
+    { "Blind",            status = "BaseStatusEffect.Blind" },
+    { "EMP",              status = "BaseStatusEffect.EMP" },
+}
+local EFFECT_NAMES = {}
+for i, e in ipairs(Combat.EFFECTS) do EFFECT_NAMES[i] = e[1] end
+
+local fx = { last = -math.huge, interval = 0.15, count = 0, failed = 0, tooClose = 0, minDistance = 5 }
+Combat.fx = fx
+
+local function IsBullet(attackType)
+    local ok, yes = pcall(function() return attackType == gamedataAttackType.Ranged end)
+    if ok and yes == true then return true end
+    ok, yes = pcall(function() return AttackData.IsRangedOnly(attackType) end)
+    return ok and yes == true
+end
+
+function Combat.CurrentEffect()
+    return Combat.EFFECTS[Config.data.values.bulletEffect] or Combat.EFFECTS[1]
+end
+
+---Runs on the game update after a bullet hit. `targetId` is looked up again: the target may be gone.
+function Combat.ApplyEffect(targetId)
+    local f = Features.byId.bulletfx
+    local player = Core.Player()
+    if not (f and f.enabled and player) then return end
+    local ok, err = pcall(function()
+        local target = Game.FindEntityByID(targetId)
+        if target == nil then return end
+        local effect = Combat.CurrentEffect()
+        if effect.attack then
+            if Core.Distance(player:GetWorldPosition(), target:GetWorldPosition()) < fx.minDistance then
+                fx.tooClose = fx.tooClose + 1
+                return
+            end
+            local record = TweakDB:GetRecord(effect.attack)
+            if record == nil then error("attack record missing: " .. effect.attack) end
+            CombatGadgetHelper.SpawnAttack(target, effect.radius, record, player)
+            pcall(function() CombatGadgetHelper.SpawnPhysicalImpulse(target, effect.radius) end)
+        else
+            Game.GetStatusEffectSystem():ApplyStatusEffect(targetId, TweakDBID.new(effect.status),
+                player:GetRecordID(), player:GetEntityID())
+        end
+        fx.count = fx.count + 1
+        fx.failed = 0
+    end)
+    if not ok then
+        fx.failed = fx.failed + 1
+        Core.LogOnce("bullet effect: " .. tostring(err))
+        if fx.failed >= 3 then
+            fx.failed = 0
+            Features.Set(f, false, true)
+            Core.Notify("Bullet effects switched off: this effect does not work in this game version.", "error")
+        end
+    end
+end
+
+local bulletfx = Features.Define({
+    id = "bulletfx", page = "combat", group = "Bullet effects",
+    name = "Bullet effects",
+    desc = "Bullets that hit somebody also blow up or set a status on them. Blasts are skipped when the target is within 5 m of you.",
+    init = function()
+        Player.InstallDamageHook()
+        Player.onPlayerHit = function(hitEvent, target)
+            local f = Features.byId.bulletfx
+            if not (f and f.enabled) then return end
+            if Core.time - fx.last < fx.interval then return end
+            if not IsBullet(hitEvent.attackData:GetAttackType()) then return end
+            fx.last = Core.time
+            local id = target:GetEntityID()
+            Core.Defer("bullet effect", function() Combat.ApplyEffect(id) end)
+        end
+    end,
+    enable = function() fx.failed, fx.last = 0, -math.huge end,
+})
+bulletfx.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local index, changed = ImGui.Combo("Effect##bulletfx", (values.bulletEffect or 1) - 1, EFFECT_NAMES, #EFFECT_NAMES)
+    if changed and type(index) == "number" and Combat.EFFECTS[index + 1] then
+        values.bulletEffect = index + 1
+        Config.Touch()
+    end
+    W.Dim(string.format("Triggered %d time(s)%s", fx.count,
+        fx.tooClose > 0 and string.format(", skipped %d too close", fx.tooClose) or ""))
+end
+
+-- Damage ---------------------------------------------------------------------------------------------
+
+Player.ModifierFeature({
+    id = "alwayscrit", page = "combat", group = "Damage",
+    name = "Always critical",
+    desc = "Every hit you land is a critical hit.",
+    modifiers = function() return { { "CritChance", "Additive", 100 } } end,
+})
+
+Features.Define({
+    id = "onehit", page = "combat", group = "Damage",
+    name = "One-hit kills",
+    desc = "Anything you damage dies from that hit (your damage is multiplied by 1000).",
+    init = function() Player.InstallDamageHook() end,
 })
 
 local dmg = Features.Define({
@@ -113,7 +278,99 @@ function Combat.GiveAmmo(amount)
     end)
 end
 
+-- Weapon builds: a named set of the switches and sliders above ----------------------------------------
+
+local BUILD_FEATURES = { "infammo", "norecoil", "firerate", "multishot", "bigmag", "fastreload", "longrange",
+                         "bulletfx", "alwayscrit", "onehit", "damagemult" }
+local BUILD_VALUES = { "fireRate", "extraProjectiles", "magMultiplier", "bulletEffect", "damageMultiplier" }
+local MAX_BUILDS = 20
+local buildName = ""
+
+function Combat.SaveBuild(name)
+    name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then Core.Notify("Give the build a name first.", "warn") return false end
+    local builds = Config.data.weaponBuilds
+    local build = { name = name, features = {}, values = {} }
+    for _, id in ipairs(BUILD_FEATURES) do
+        local f = Features.byId[id]
+        if f and f.enabled then build.features[id] = true end
+    end
+    for _, key in ipairs(BUILD_VALUES) do build.values[key] = Config.data.values[key] end
+    for i, b in ipairs(builds) do
+        if b.name == name then
+            builds[i] = build
+            Config.Touch()
+            Core.Notify("Build updated: " .. name)
+            return true
+        end
+    end
+    if #builds >= MAX_BUILDS then Core.Notify("Build list is full (" .. MAX_BUILDS .. "). Delete one first.", "warn") return false end
+    table.insert(builds, build)
+    Config.Touch()
+    Core.Notify("Build saved: " .. name)
+    return true
+end
+
+function Combat.ApplyBuild(index)
+    local build = Config.data.weaponBuilds[index]
+    if type(build) ~= "table" then return false end
+    if not Core.Player() then Core.Notify("Load a save before applying a build.", "warn") return false end
+    for _, key in ipairs(BUILD_VALUES) do
+        local v = type(build.values) == "table" and build.values[key] or nil
+        if type(v) == "number" then Config.data.values[key] = v end
+    end
+    for _, id in ipairs(BUILD_FEATURES) do
+        local f = Features.byId[id]
+        if f then
+            local want = type(build.features) == "table" and build.features[id] == true
+            if f.enabled and f.rebuild then f.rebuild() end      -- pick up the new slider values
+            if f.enabled ~= want then Features.Set(f, want, true) end
+        end
+    end
+    Config.Touch()
+    Core.Notify("Weapon build applied: " .. tostring(build.name))
+    return true
+end
+
+function Combat.DeleteBuild(index)
+    local builds = Config.data.weaponBuilds
+    if builds[index] then
+        local name = builds[index].name
+        table.remove(builds, index)
+        Config.Touch()
+        Core.Notify("Build deleted: " .. tostring(name), "info")
+    end
+end
+
+local function DrawBuilds()
+    W.Section("Weapon builds", "save the switches and sliders on this page under a name")
+    ImGui.SetNextItemWidth(220)
+    local text, changed = ImGui.InputTextWithHint("##buildname", "Name, e.g. Grenade rifle", buildName, 40)
+    if changed and type(text) == "string" then buildName = text end
+    ImGui.SameLine()
+    if W.Primary("Save current##build") then
+        local name = buildName
+        Core.Defer("save build", function() if Combat.SaveBuild(name) then buildName = "" end end)
+    end
+    local builds = Config.data.weaponBuilds
+    if #builds == 0 then
+        W.Dim("No builds yet. Set the page up the way you like, name it, and press Save current.")
+    end
+    for i, b in ipairs(builds) do
+        ImGui.PushID("build" .. i)
+        if W.Button("Apply") then Core.Defer("apply build", function() Combat.ApplyBuild(i) end) end
+        ImGui.SameLine()
+        if ImGui.SmallButton("Delete") then Core.Defer("delete build", function() Combat.DeleteBuild(i) end) end
+        ImGui.SameLine()
+        ImGui.AlignTextToFramePadding()
+        ImGui.Text(tostring(b.name))
+        ImGui.PopID()
+    end
+    W.Help("A build applies to whatever weapon is in your hands. To get a weapon, including ones added by mods, use the item browser on the Inventory page.")
+end
+
 function Combat.DrawActions()
+    DrawBuilds()
     W.Section("Ammo")
     if W.Button("+250 all ammo") then Combat.GiveAmmo(250) end
     ImGui.SameLine()

@@ -124,6 +124,7 @@ end)
 registerForEvent("onShutdown", function()
     -- Leave the world as we found it: time dilation would otherwise stick until the game restarts.
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
+    pcall(Core.RunDelayed, true)
     pcall(Entities.Unload)
     if Config.dirty then pcall(Config.Save) end
 end)
@@ -138,6 +139,7 @@ end)
 -- so the next build turns the same ones back on.
 registerForEvent("onUnload", function()
     stage("features unload", Features.Unload)
+    stage("delayed actions", Core.RunDelayed, true)      -- e.g. the protection noclip leaves on for a few seconds
     stage("entities unload", Entities.Unload)
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
     stage("save config", Config.Save)

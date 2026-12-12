@@ -34,11 +34,20 @@ local function Defaults()
             spawnCount = 1,
             spawnInvulnerable = false,
             pedRadius = 15,         -- metres, for "everyone nearby" actions
+            jumpMultiplier = 3.0,
+            speedMultiplier = 2.0,
+            flySpeed = 15,          -- noclip, metres per second
+            fireRate = 3.0,         -- weapon tuning: times faster
+            extraProjectiles = 4,
+            magMultiplier = 3,
+            bulletEffect = 1,       -- index into the bullet effect list
+            timeLapse = 10,         -- game minutes per real second
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true
         recentSpawns = {},          -- { kind, record, label }, newest first
         snippets = {},              -- Lua console: { name, code }
+        weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
     }
 end
 

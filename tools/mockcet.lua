@@ -124,7 +124,12 @@ local vehicle = obj({
 
 local player = obj({
     GetEntityID = function() return obj({ hash = 1 }, "playerId") end,
-    GetWorldPosition = function() return { x = 10, y = 20, z = 30 } end,
+    GetWorldPosition = function()
+        local p = state.playerPos
+        if p then return { x = p.x, y = p.y, z = p.z } end
+        return { x = 10, y = 20, z = 30 }
+    end,
+    GetRecordID = function() return { value = "Character.Player_Puppet_Base" } end,
     GetWorldForward = function() return { x = 1, y = 0, z = 0 } end,
     GetWorldYaw = function() return 90 end,
     GetMountedVehicle = function() return state.mounted and vehicle or nil end,
@@ -134,7 +139,8 @@ local player = obj({
 }, "player")
 
 -- Fake world: spawned entities (Codeware's DynamicEntitySystem) and a few NPCs on the street ---------
-local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0 }
+local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0,
+                gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0 }
 EAIAttitude = { AIA_Friendly = "AIA_Friendly", AIA_Neutral = "AIA_Neutral", AIA_Hostile = "AIA_Hostile" }
 
 local function fakeEntity(id, kind, record)
@@ -248,7 +254,44 @@ Game = obj({
     GetScriptableSystemsContainer = function() return obj({
         Get = function() return obj({ GetHeatStageAsInt = function() return 2 end }, "prevention") end,
     }, "ssc") end,
-    GetGodModeSystem = function() return obj({ GetGodModeCount = function() return 0 end }, "gms") end,
+    GetGodModeSystem = function() return obj({
+        GetGodModeCount = function() return 0 end,
+        AddGodMode = function(_, id, kind, reason)
+            assert(id ~= nil and reason ~= nil, "AddGodMode args")
+            world.gods[tostring(reason)] = (world.gods[tostring(reason)] or 0) + 1
+        end,
+        RemoveGodMode = function(_, id, kind, reason)
+            assert(id ~= nil and reason ~= nil, "RemoveGodMode args")
+            world.gods[tostring(reason)] = math.max(0, (world.gods[tostring(reason)] or 0) - 1)
+        end,
+    }, "gms") end,
+    GetCameraSystem = function() return obj({
+        GetActiveCameraForward = function() return { x = 0, y = 1, z = 0 } end,
+        GetActiveCameraRight = function() return { x = 1, y = 0, z = 0 } end,
+    }, "camera") end,
+    GetTeleportationFacility = function() return obj({
+        Teleport = function(_, who, pos, angles)
+            assert(who ~= nil and type(pos) == "table" and type(pos.x) == "number", "Teleport args")
+            if who == player then
+                world.teleports = world.teleports + 1
+                if state.trackTeleports then state.playerPos = { x = pos.x, y = pos.y, z = pos.z } end
+            end
+        end,
+    }, "teleport") end,
+    GetStatusEffectSystem = function() return obj({
+        ApplyStatusEffect = function(_, id, effect, record, instigator)
+            assert(id ~= nil and type(effect) == "table" and record ~= nil and instigator ~= nil, "ApplyStatusEffect args")
+            world.statuses = world.statuses + 1
+            world.lastStatus = effect.value
+        end,
+    }, "statusEffects") end,
+    GetMountingFacility = function() return obj({
+        Mount = function(_, request)
+            assert(request ~= nil and request.lowLevelMountingInfo ~= nil and request.mountData ~= nil, "Mount request")
+            assert(request.mountData.slotName == "seat_front_left", "driver seat")
+            world.mounts = world.mounts + 1
+        end,
+    }, "mounting") end,
     GetVehicleSystem = function() return obj({
         GetPlayerVehicles = function()
             local out = {}
@@ -298,6 +341,19 @@ AIFollowerRole = { new = function() return {} end }
 CName = { new = function(s) return s end }
 IsDefined = function(x) return x ~= nil end
 NewObject = function(name) return obj({ SetVector4 = function() end, SetWorldPosition = function() end }, name) end
+gamedataAttackType = { Ranged = "Ranged", Explosion = "Explosion", Melee = "Melee" }
+if not BARE then
+    CombatGadgetHelper = {
+        SpawnAttack = function(source, radius, record, instigator)
+            assert(source ~= nil and type(radius) == "number" and record ~= nil and instigator ~= nil, "SpawnAttack args")
+            world.attacks = world.attacks + 1
+        end,
+        SpawnPhysicalImpulse = function(source, radius)
+            assert(source ~= nil and type(radius) == "number", "SpawnPhysicalImpulse args")
+            world.impulses = world.impulses + 1
+        end,
+    }
+end
 TimeDilationHelper = obj({
     SetIndividualTimeDilation = function() world.freezes = world.freezes + 1 end,
     UnsetIndividualTimeDilation = function() world.unfreezes = world.unfreezes + 1 end,
@@ -952,6 +1008,164 @@ check(#observers == observerCount, "still no duplicate hooks")
 -- Overlay closed, save unloaded/reloaded, shutdown ------------------------------------------------------
 guarded("onOverlayClose", events.onOverlayClose)
 for i = 1, 5 do frame() end
+
+-- Movement, weapon tuning, bullet effects, builds, time lapse, entering vehicles -----------------------
+if not CHAOS then
+    local Core, F, cfg = M("modules/core"), M("modules/features"), M("modules/config").data
+    local C, E = M("modules/pages/combat"), M("modules/entities")
+    local function observer(class, method)
+        for _, o in ipairs(observers) do if o[1] == class and o[2] == method then return o[3] end end
+    end
+    for _, f in ipairs(F.list) do if f.enabled then F.Set(f, false, true) end end
+
+    -- Delayed actions
+    local fired = 0
+    Core.After(0.5, "test", function() fired = fired + 1 end)
+    frame(0.2); check(fired == 0, "a delayed action waits for its time")
+    frame(0.4); check(fired == 1, "a delayed action runs once its time has come")
+    frame(0.4); check(fired == 1, "a delayed action runs only once")
+
+    -- Noclip
+    local onAction = observer("PlayerPuppet", "OnAction")
+    check(onAction ~= nil, "noclip listens to the game's input actions")
+    local function action(name, kind, value)
+        return { GetName = function() return name end, GetType = function() return { value = kind } end,
+                 GetValue = function() return value or 0 end }
+    end
+    local wasMounted = state.mounted
+    state.mounted = false
+    for i = 1, 20 do frame(0.02) end                       -- the cached "in vehicle" flag catches up
+    state.trackTeleports, state.playerPos = true, nil
+    world.gods = {}
+    onAction(magic("this"), action("Forward", "BUTTON_PRESSED"))   -- input while noclip is off is ignored
+    F.Set("noclip", true, true)
+    check(world.gods.NightCityMenuFly == 1, "noclip protects the player while flying")
+    local t0 = world.teleports
+    frame(0.05)
+    check(world.teleports == t0 + 1 and state.playerPos and math.abs(state.playerPos.y - 20) < 1e-6,
+        "noclip hovers in place without input")
+    onAction(magic("this"), action("Forward", "BUTTON_PRESSED"))
+    for i = 1, 10 do frame(0.05) end
+    local want = 20 + cfg.values.flySpeed * 0.5
+    check(math.abs(state.playerPos.y - want) < 0.01, "noclip flies along the camera direction (y=" .. state.playerPos.y .. ", want " .. want .. ")")
+    onAction(magic("this"), action("Forward", "BUTTON_RELEASED"))
+    frame(0.05)
+    check(math.abs(state.playerPos.y - want) < 0.01, "noclip stops when the key is released")
+    onAction(magic("this"), action("Jump", "BUTTON_PRESSED"))
+    frame(0.1)
+    check(math.abs(state.playerPos.z - (30 + cfg.values.flySpeed * 0.1)) < 0.01, "Jump rises")
+    onAction(magic("this"), action("Jump", "BUTTON_RELEASED"))
+    onAction(magic("this"), action("MoveX", "AXIS_CHANGE", -1))
+    local x0 = state.playerPos.x
+    frame(0.1)
+    check(math.abs(state.playerPos.x - (x0 - cfg.values.flySpeed * 0.1)) < 0.01, "a stick axis moves sideways")
+    onAction(magic("this"), action("MoveX", "AXIS_CHANGE", 0))
+    onAction(magic("this"), magic("garbage action"))                -- must be shrugged off
+    state.playerPos = { x = 500, y = 500, z = 50 }                  -- something else teleports the player
+    frame(0.05)
+    check(math.abs(state.playerPos.x - 500) < 1e-6, "noclip follows a teleport made by something else")
+    F.Set("noclip", false, true)
+    local t1 = world.teleports
+    frame(0.05)
+    check(world.teleports == t1, "noclip stops moving the player when switched off")
+    check(world.gods.NightCityMenuFly == 1, "still protected right after noclip is switched off")
+    for i = 1, 35 do frame(0.2) end
+    check(world.gods.NightCityMenuFly == 0, "landing protection is removed a few seconds later")
+    state.trackTeleports, state.playerPos = false, nil
+
+    -- Damage hook: one-hit kills and bullet effects
+    local hook = observer("StatPoolsManager", "ApplyDamage;gameHitEventBoolarray<SDamageDealt>")
+    check(hook ~= nil, "damage hook installed")
+    local function hit(kind, target)
+        local vals = { 10 }
+        return {
+            target = target,
+            attackData = { GetInstigator = function() return player end, GetAttackType = function() return kind end },
+            attackComputed = { GetAttackValues = function() return vals end, SetAttackValues = function(_, v) vals = v end },
+        }, function() return vals[1] end
+    end
+    local npc = world.street[903].handle
+    local ev, value = hit("Ranged", npc)
+    hook(ev); check(value() == 10, "damage untouched with everything off")
+    F.Set("onehit", true, true)
+    ev, value = hit("Ranged", npc); hook(ev)
+    check(value() == 10000, "one-hit kills multiplies damage by 1000 (got " .. tostring(value()) .. ")")
+    F.Set("onehit", false, true)
+
+    cfg.values.bulletEffect = 6                                     -- Shock (status effect)
+    F.Set("bulletfx", true, true)
+    local s0, a0 = world.statuses, world.attacks
+    hook((hit("Ranged", npc)))
+    check(world.statuses == s0, "the effect is not applied inside the damage code")
+    frame(0.02)
+    check(world.statuses == s0 + 1 and world.lastStatus == "BaseStatusEffect.Electrocuted", "status bullet effect applied on the next update")
+    hook((hit("Ranged", npc))); frame(0.02)
+    check(world.statuses == s0 + 1, "bullet effects are rate limited")
+    frame(0.3)
+    hook((hit("Explosion", npc))); frame(0.02)
+    check(world.statuses == s0 + 1, "explosion damage does not trigger another effect")
+    hook((hit("Ranged", player))); frame(0.02)
+    check(world.statuses == s0 + 1, "hits on the player trigger nothing")
+
+    cfg.values.bulletEffect = 1                                     -- Frag explosion
+    frame(0.3)
+    hook((hit("Ranged", npc))); frame(0.02)
+    check(world.attacks == a0 and C.fx.tooClose >= 1, "no blast on a target right next to the player")
+    state.playerPos = { x = 100, y = 100, z = 30 }
+    frame(0.3)
+    local expectBefore, n0 = EXPECT_ERRORS, #EXPECTED
+    if BARE then EXPECT_ERRORS = true end                           -- the menu reports this failure, as it should
+    hook((hit("Ranged", npc))); frame(0.02)
+    if BARE then
+        check(world.attacks == a0, "bare: no blast function")
+        for i = 1, 4 do frame(0.3); hook((hit("Ranged", npc))); frame(0.02) end
+        EXPECT_ERRORS = expectBefore
+        check(#EXPECTED - n0 == 2, "bare: the failure is logged once, then the switch-off is announced (" .. (#EXPECTED - n0) .. ")")
+        for i = #EXPECTED, n0 + 1, -1 do table.remove(EXPECTED, i) end
+        check(not F.byId.bulletfx.enabled, "bare: bullet effects switch themselves off when the effect cannot work")
+    else
+        check(world.attacks == a0 + 1 and world.impulses >= 1, "blast bullet effect spawns an attack on the target")
+    end
+    state.playerPos = nil
+    F.Set("bulletfx", false, true)
+
+    -- Weapon builds
+    cfg.weaponBuilds = {}
+    cfg.values.fireRate = 7.5
+    F.Set("firerate", true, true); F.Set("multishot", true, true)
+    check(C.SaveBuild("  Test build ") == true and #cfg.weaponBuilds == 1 and cfg.weaponBuilds[1].name == "Test build", "weapon build saved")
+    check(C.SaveBuild("") == false, "a build needs a name")
+    F.Set("firerate", false, true); F.Set("multishot", false, true); F.Set("fastreload", true, true)
+    cfg.values.fireRate = 2
+    check(C.ApplyBuild(1) == true, "weapon build applied")
+    check(F.byId.firerate.enabled and F.byId.multishot.enabled and not F.byId.fastreload.enabled and cfg.values.fireRate == 7.5,
+        "applying a build restores its switches and sliders")
+    C.SaveBuild("Test build"); check(#cfg.weaponBuilds == 1, "saving under the same name replaces the build")
+    check(C.ApplyBuild(99) == false, "applying a missing build does nothing")
+    C.DeleteBuild(1); check(#cfg.weaponBuilds == 0, "weapon build deleted")
+    cfg.weaponBuilds = { "garbage", { name = "broken" } }
+    C.ApplyBuild(1); C.ApplyBuild(2)                                 -- must not throw on a damaged config
+    cfg.weaponBuilds = {}
+    for _, f in ipairs(F.list) do if f.enabled then F.Set(f, false, true) end end
+
+    -- Time lapse and freeze exclude each other
+    F.Set("freezetime", true, true); F.Set("timelapse", true, true)
+    check(not F.byId.freezetime.enabled and F.byId.timelapse.enabled, "time lapse switches the freeze off")
+    for i = 1, 5 do frame(0.1) end
+    F.Set("freezetime", true, true)
+    check(not F.byId.timelapse.enabled, "freezing time switches the time lapse off")
+    F.Set("freezetime", false, true)
+
+    -- Getting into a vehicle
+    local m0 = world.mounts
+    local car = fakeEntity({ hash = 4242 }, "vehicle", "Vehicle.v_fake_1").handle
+    check(E.EnterVehicle(car) == true and world.mounts == m0 + 1, "entering a vehicle sends a mount request")
+    state.mounted = true
+    check(E.EnterVehicle(car) == false and world.mounts == m0 + 1, "no mount request while already in a vehicle")
+    state.mounted = wasMounted
+    for i = 1, 20 do frame(0.02) end
+end
+
 state.playerPresent = false
 for i = 1, 5 do frame() end
 state.playerPresent = true

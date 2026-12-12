@@ -363,6 +363,39 @@ function E.UnlockVehicle(vehicle)
     return true
 end
 
+---Puts the player into a seat of `vehicle` (the driver's seat by default).
+function E.EnterVehicle(vehicle, seat)
+    local player = Core.Player()
+    if not player then error("no player") end
+    if player:GetMountedVehicle() ~= nil then
+        Core.Notify("Get out of your current vehicle first.", "warn")
+        return false
+    end
+    seat = seat or "seat_front_left"
+    local vehicleId = vehicle:GetEntityID()
+
+    local data = NewObject("handle:gameMountEventData")
+    data.isInstant = false
+    data.slotName = seat
+    data.mountParentEntityId = vehicleId
+    data.entryAnimName = "forcedTransition"
+
+    local slot = NewObject("gamemountingMountingSlotId")
+    slot.id = seat
+
+    local info = NewObject("gamemountingMountingInfo")
+    info.childId = player:GetEntityID()
+    info.parentId = vehicleId
+    info.slotId = slot
+
+    local request = NewObject("handle:gamemountingMountingRequest")
+    request.lowLevelMountingInfo = info
+    request.mountData = data
+    pcall(function() vehicle:GetVehiclePS():UnlockAllVehDoors() end)
+    Game.GetMountingFacility():Mount(request)
+    return true
+end
+
 -- Looking at / around ------------------------------------------------------------------------------
 
 ---The NPC or vehicle under the crosshair, or nil.

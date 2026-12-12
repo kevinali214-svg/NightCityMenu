@@ -187,6 +187,20 @@ function Vehicles.Draw(now)
     if W.Button("Lift +5 m", 100) then Vehicles.Boost(5) end
     W.EndDisabled()
 
+    W.Section("Any vehicle", "take the one in front of you")
+    if W.Primary("Get into the vehicle I am looking at") then
+        Core.Defer("enter vehicle", function()
+            local E = require("modules/entities")
+            local target = E.LookedAt()
+            if target and E.IsVehicle(target) then
+                E.EnterVehicle(target)
+            else
+                Core.Notify("Look at a vehicle first.", "warn")
+            end
+        end)
+    end
+    W.Help("Puts you in the driver's seat, locked or not. Vehicles you spawn can also be entered from NPC Control.")
+
     W.Section("Spawn a vehicle", "any vehicle in the game, including modded ones")
     if W.Primary("Open the vehicle spawner") then
         local Config = require("modules/config")

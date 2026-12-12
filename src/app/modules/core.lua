@@ -111,10 +111,31 @@ end
 
 ---Called from onUpdate.
 function Core.RunDeferred()
+    Core.RunDelayed(false)
     local list = Core.deferred
     if not list or #list == 0 then return end
     Core.deferred = {}
     for _, d in ipairs(list) do Core.Try(d.label, d.fn) end
+end
+
+---Runs fn once, `seconds` from now (checked on every game update).
+function Core.After(seconds, label, fn)
+    Core.delayed = Core.delayed or {}
+    table.insert(Core.delayed, { at = Core.time + seconds, label = label, fn = fn })
+end
+
+---Called from onUpdate. With `all`, runs everything now (used when this build is being unloaded).
+function Core.RunDelayed(all)
+    local list = Core.delayed
+    if not list or #list == 0 then return end
+    Core.delayed = {}
+    for _, d in ipairs(list) do
+        if all or Core.time >= d.at then
+            Core.TryQuiet(d.label, d.fn)
+        else
+            table.insert(Core.delayed, d)
+        end
+    end
 end
 
 ---Runs fn at most once every `interval` seconds.
