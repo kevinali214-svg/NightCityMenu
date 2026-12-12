@@ -46,6 +46,82 @@ function Teleport.Blink(distance)
     end)
 end
 
+-- Travel: map pin and "where I look" ------------------------------------------------------------------
+
+local TRAVEL_REASON = "NightCityMenuTravel"
+local travel = { pin = nil }
+Teleport.travel = travel
+
+local function RememberPin(controller)
+    pcall(function()
+        local pos = controller.selectedMappin:GetMappin():GetWorldPosition()
+        local x, y, z = pos.x, pos.y, pos.z
+        if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return end
+        if x == 0 and y == 0 then return end
+        travel.pin = { x = x, y = y, z = z }
+    end)
+end
+
+---Watches the world map: placing or tracking a pin there remembers where it is.
+function Teleport.Init()
+    for _, method in ipairs({ "TrackCustomPositionMappin", "TrackMappin" }) do
+        ObserveAfter("gameuiWorldMapMenuGameController", method, function(self) RememberPin(self) end)
+    end
+end
+
+---The player cannot die for `seconds` (a pin can sit above or below the real ground).
+local function Protect(player, seconds)
+    local id = player:GetEntityID()
+    Game.GetGodModeSystem():AddGodMode(id, gameGodModeType.Immortal, TRAVEL_REASON)
+    Core.After(seconds, "travel protection", function()
+        local p = Core.Player()
+        if p then Game.GetGodModeSystem():RemoveGodMode(p:GetEntityID(), gameGodModeType.Immortal, TRAVEL_REASON) end
+    end)
+end
+
+function Teleport.ToPin()
+    local pin = travel.pin
+    if not pin then
+        Core.Notify("No map pin yet: open the map and place or track a pin, then try again.", "warn")
+        return false
+    end
+    return Core.WithPlayer("Teleport", function(player)
+        Protect(player, 10)
+        Teleport.To({ x = pin.x, y = pin.y, z = pin.z + 1.5, yaw = player:GetWorldYaw() }, "map pin")
+    end)
+end
+
+function Teleport.ToLook()
+    return Core.WithPlayer("Teleport", function(player)
+        local ts = Game.GetTargetingSystem()
+        local ok, pos = pcall(function() return ts:GetLookAtPosition(player, true, false) end)
+        if not ok then ok, pos = pcall(function() return ts:GetLookAtPosition(player) end) end
+        local x, y, z
+        if ok and pos ~= nil then
+            pcall(function() x, y, z = pos.x, pos.y, pos.z end)
+        end
+        if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" or (x == 0 and y == 0 and z == 0) then
+            Core.Notify("Nothing to land on where you are looking.", "warn")
+            return
+        end
+        local here = player:GetWorldPosition()
+        local d = Core.Distance(here, { x = x, y = y, z = z })
+        if d < 1.5 then return end
+        if d > 1000 then Core.Notify("That is too far away.", "warn") return end
+        local k = (d - 1) / d                      -- stop a metre short of the surface
+        Teleport.To({ x = here.x + (x - here.x) * k, y = here.y + (y - here.y) * k, z = here.z + (z - here.z) * k + 0.5,
+                      yaw = player:GetWorldYaw() }, "where you were looking")
+    end)
+end
+
+local function DrawTravel()
+    W.Section("Travel", travel.pin and string.format("pin at %.0f, %.0f, %.0f", travel.pin.x, travel.pin.y, travel.pin.z) or "no map pin yet")
+    if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
+    ImGui.SameLine()
+    if W.Button("Teleport to where I look") then Core.Defer("teleport to look", Teleport.ToLook) end
+    W.Help("Open the map and place or track a pin; the menu remembers the last one. You cannot die for 10 seconds after a pin teleport, and Back returns you if you land somewhere bad.")
+end
+
 function Teleport.Nudge(dz)
     Core.WithPlayer("Nudge", function(player)
         local h = Here(player)
@@ -189,6 +265,7 @@ local function DrawSaved(now)
 end
 
 function Teleport.Draw(now)
+    DrawTravel()
     DrawPosition()
     DrawSaved(now)
     DrawCoords()

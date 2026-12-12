@@ -7,6 +7,7 @@ local Config = require("modules/config")
 local Features = require("modules/features")
 local Player = require("modules/pages/player")
 local W = require("modules/widgets")
+local E = require("modules/entities")
 
 local Combat = {}
 
@@ -278,6 +279,146 @@ function Combat.GiveAmmo(amount)
     end)
 end
 
+-- Auras: something happens to NPCs that come near you ------------------------------------------------
+
+local function AuraRadius()
+    return Core.Clamp(tonumber(Config.data.values.auraRadius) or 10, 3, 40)
+end
+
+local function AuraSlider(id)
+    return function()
+        local values = Config.data.values
+        ImGui.SetNextItemWidth(220)
+        local v, used = ImGui.SliderInt("Radius##" .. id, AuraRadius(), 3, 40, "%d m")
+        if used and type(v) == "number" then values.auraRadius = v; Config.Touch() end
+    end
+end
+
+local killaura = Features.Define({
+    id = "killaura", page = "combat", group = "Auras",
+    name = "Kill aura",
+    desc = "Hostile NPCs that come within the radius drop dead. Friendly and neutral NPCs are left alone.",
+    tick = 0.5,
+    update = function()
+        for _, npc in ipairs(E.NPCsAround(AuraRadius(), 20)) do
+            if E.IsHostile(npc) then pcall(E.Kill, npc) end
+        end
+    end,
+})
+killaura.draw = AuraSlider("killaura")
+
+local auraFrozen = {}      -- [key] = EntityID of NPCs this aura froze
+local function ThawAll()
+    for key, id in pairs(auraFrozen) do
+        local ent = E.Resolve(id)
+        if ent then pcall(E.SetFrozen, ent, false) end
+        auraFrozen[key] = nil
+    end
+end
+
+local freezeaura = Features.Define({
+    id = "freezeaura", page = "combat", group = "Auras",
+    name = "Freeze aura",
+    desc = "NPCs within the radius freeze in place and thaw when you move away. NPCs you spawned are left alone.",
+    tick = 0.5,
+    disable = ThawAll,
+    session = function() auraFrozen = {} end,
+    update = function(player)
+        local radius = AuraRadius()
+        local inside = {}
+        for _, npc in ipairs(E.NPCsAround(radius, 30)) do
+            local id = npc:GetEntityID()
+            local key = E.Key(id)
+            inside[key] = true
+            if not auraFrozen[key] and not E.IsFrozen(npc) and not E.EntryFor(npc) then
+                if pcall(E.SetFrozen, npc, true) then auraFrozen[key] = id end
+            end
+        end
+        -- Thaw the ones that are gone or really out of range (the search can miss NPCs behind you).
+        local here = player:GetWorldPosition()
+        for key, id in pairs(auraFrozen) do
+            if not inside[key] then
+                local ent = E.Resolve(id)
+                local near = false
+                if ent then
+                    local ok, d = pcall(function() return Core.Distance(here, ent:GetWorldPosition()) end)
+                    near = ok and d <= radius + 2
+                end
+                if not near then
+                    if ent then pcall(E.SetFrozen, ent, false) end
+                    auraFrozen[key] = nil
+                end
+            end
+        end
+    end,
+})
+freezeaura.draw = AuraSlider("freezeaura")
+
+-- Aim powers: act on whatever is under the crosshair ---------------------------------------------------
+
+local function StatusPower(effect)
+    return function(target, player)
+        Game.GetStatusEffectSystem():ApplyStatusEffect(target:GetEntityID(), TweakDBID.new(effect),
+            player:GetRecordID(), player:GetEntityID())
+    end
+end
+
+Combat.POWERS = {
+    { id = "blast", label = "Blast", any = true, fn = function(target, player)
+        if Core.Distance(player:GetWorldPosition(), target:GetWorldPosition()) < fx.minDistance then return "too close" end
+        local record = TweakDB:GetRecord("Attacks.FragGrenade")
+        if record == nil then error("attack record missing") end
+        CombatGadgetHelper.SpawnAttack(target, 4, record, player)
+        pcall(function() CombatGadgetHelper.SpawnPhysicalImpulse(target, 4) end)
+    end },
+    { id = "push", label = "Knock down", fn = function(target, player)
+        StatusPower("BaseStatusEffect.Knockdown")(target, player)
+        pcall(function() CombatGadgetHelper.SpawnPhysicalImpulse(target, 3) end)
+    end },
+    { id = "shock", label = "Shock", fn = StatusPower("BaseStatusEffect.Electrocuted") },
+    { id = "burn", label = "Burn", fn = StatusPower("BaseStatusEffect.Burning") },
+    { id = "kill", label = "Kill", fn = function(target) E.Kill(target) end },
+}
+Combat.powerCount = 0
+
+---Uses a power on the NPC (or, for Blast, vehicle) under the crosshair. Runs on the next game update.
+function Combat.Power(id)
+    local power
+    for _, p in ipairs(Combat.POWERS) do if p.id == id then power = p end end
+    if not power then return end
+    Core.Defer("power " .. id, function()
+        local player = Core.Player()
+        if not player then Core.Notify("Load a save first.", "warn") return end
+        local target = E.LookedAt()
+        if not target or E.IsPlayer(target) then
+            Core.Notify("Look at an NPC" .. (power.any and " or vehicle" or "") .. " first.", "warn")
+            return
+        end
+        if not power.any and not E.IsNPC(target) then
+            Core.Notify(power.label .. " only works on NPCs.", "warn")
+            return
+        end
+        local ok, result = pcall(power.fn, target, player)
+        if not ok then
+            Core.LogOnce("power " .. id .. ": " .. tostring(result))
+            Core.Notify(power.label .. " does not work in this game version.", "error")
+        elseif result == "too close" then
+            Core.Notify("Too close for a blast: step back at least 5 m.", "warn")
+        else
+            Combat.powerCount = Combat.powerCount + 1
+        end
+    end)
+end
+
+local function DrawPowers()
+    W.Section("Aim powers", "used on whatever is under your crosshair")
+    for i, p in ipairs(Combat.POWERS) do
+        if i > 1 then ImGui.SameLine() end
+        if W.Button(p.label .. "##power", 104) then Combat.Power(p.id) end
+    end
+    W.Help("Best on hotkeys: bind \"Aim power: ...\" in the overlay's Bindings tab, look at a target and press the key. Blast also works on vehicles.")
+end
+
 -- Weapon builds: a named set of the switches and sliders above ----------------------------------------
 
 local BUILD_FEATURES = { "infammo", "norecoil", "firerate", "multishot", "bigmag", "fastreload", "longrange",
@@ -370,6 +511,7 @@ local function DrawBuilds()
 end
 
 function Combat.DrawActions()
+    DrawPowers()
     DrawBuilds()
     W.Section("Ammo")
     if W.Button("+250 all ammo") then Combat.GiveAmmo(250) end

@@ -318,6 +318,63 @@ carry.draw = function()
     if ImGui.SmallButton("Apply##carry") then carry.rebuild() end
 end
 
+-- Stealth & senses ----------------------------------------------------------------------------------
+
+ModifierFeature({
+    id = "invisible", page = "player", group = "Stealth & senses",
+    name = "Invisible to enemies",
+    desc = "Enemies, cameras and turrets should not notice you.",
+    modifiers = function() return { { "Visibility", "Multiplier", 0 } } end,
+    afterApply = function(player, on) pcall(function() player:SetInvisible(on) end) end,
+})
+
+ModifierFeature({
+    id = "silent", page = "player", group = "Stealth & senses",
+    name = "Silent running",
+    desc = "Running makes no noise (the game's own silent-running perk).",
+    modifiers = function() return { { "CanRunSilently", "Additive", 1 } } end,
+})
+
+local tagged, tagFailures = {}, 0
+local function ClearTags()
+    local E = require("modules/entities")
+    for key, id in pairs(tagged) do
+        local ent = E.Resolve(id)
+        if ent then pcall(function() GameObject.UntagObject(ent) end) end
+        tagged[key] = nil
+    end
+end
+
+Features.Define({
+    id = "tagnpcs", page = "player", group = "Stealth & senses",
+    name = "Outline nearby NPCs",
+    desc = "Marks every NPC within 50 m, like tagging them with the scanner, so they stay outlined through walls.",
+    enable = function() tagFailures = 0 end,
+    disable = ClearTags,
+    session = function() tagged = {} end,
+    tick = 1,
+    update = function()
+        local E = require("modules/entities")
+        for _, npc in ipairs(E.NPCsAround(50, 40)) do
+            local id = npc:GetEntityID()
+            local key = E.Key(id)
+            if not tagged[key] then
+                if pcall(function() GameObject.TagObject(npc) end) then
+                    tagged[key] = id
+                    tagFailures = 0
+                else
+                    tagFailures = tagFailures + 1
+                end
+            end
+        end
+        if tagFailures >= 3 then
+            tagFailures = 0
+            Features.Set("tagnpcs", false, true)
+            Core.Notify("Outline nearby NPCs switched off: tagging does not work in this game version.", "error")
+        end
+    end,
+})
+
 -- Police --------------------------------------------------------------------------------------------
 
 local function Prevention()

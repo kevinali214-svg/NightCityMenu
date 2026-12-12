@@ -53,6 +53,14 @@ hotkey("locktarget", "NPC Control: lock the NPC / vehicle under the crosshair", 
 hotkey("freezetarget", "NPC Control: freeze / unfreeze locked target", Peds.ToggleFreezeTarget)
 hotkey("bringspawns", "NPC Control: bring my spawned NPCs to me", Peds.BringSpawned)
 hotkey("respawn", "Spawner: spawn the last thing again", Spawner.RespawnLast)
+for _, p in ipairs(Combat.POWERS) do
+    local id = p.id
+    hotkey("power_" .. id, "Aim power: " .. p.label .. " what I am looking at", function() Combat.Power(id) end)
+end
+hotkey("tppin", "Teleport to the map pin", function() Core.Defer("teleport to pin", Teleport.ToPin) end)
+hotkey("tplook", "Teleport to where I am looking", function() Core.Defer("teleport to look", Teleport.ToLook) end)
+hotkey("squadfollow", "Squad: follow me", function() Spawner.SquadDo("Following", Entities.FollowPlayer) end)
+hotkey("squadattack", "Squad: attack the NPC I am looking at", Spawner.SquadAttack)
 hotkey("despawnall", "Spawner: despawn everything spawned by the menu", function()
     Core.Defer("Despawn", function() Entities.DespawnAll() end)
 end)
@@ -68,6 +76,7 @@ end
 
 registerForEvent("onInit", function()
     stage("features init", Features.Init)
+    stage("travel init", Teleport.Init)
     Core.OnSessionStart(Features.OnSession)
     Core.OnSessionStart(Entities.OnSession)
     -- Record which graphics options this game version offers (lets presets be tuned to it).

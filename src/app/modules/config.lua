@@ -42,6 +42,7 @@ local function Defaults()
             magMultiplier = 3,
             bulletEffect = 1,       -- index into the bullet effect list
             timeLapse = 10,         -- game minutes per real second
+            auraRadius = 10,        -- metres, kill / freeze aura
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true

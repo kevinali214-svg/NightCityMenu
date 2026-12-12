@@ -154,6 +154,20 @@ function Spawner.Spawn(kind, record, label, count)
     end
 end
 
+---Queues every member of a squad preset as a companion. Returns how many were queued.
+function Spawner.SpawnSquad(index)
+    local squad = Spawner.SQUADS[index]      -- (the presets are defined further down this file)
+    if not squad then return 0 end
+    local n = 0
+    for _, record in ipairs(squad[2]) do
+        if Exists(record) and E.Request("npc", record, squad[1], { mode = "companion" }, 1) then n = n + 1 end
+    end
+    if n > 0 then
+        Core.Log("info", string.format("Spawn queued: squad %s (%d)", squad[1], n))
+    end
+    return n
+end
+
 function Spawner.RespawnLast()
     local last = Config.data.recentSpawns[1]
     if not last then Core.Notify("Nothing spawned yet.", "info") return end
@@ -408,18 +422,106 @@ local function DrawSpawned(now)
     W.Dim(string.format("This session: %d spawned, %d failed, %d despawned", E.stats.spawned, E.stats.failed, E.stats.despawned))
 end
 
-local TABS = { "NPCs", "Vehicles", "Spawned" }
+local TABS = { "NPCs", "Vehicles", "Spawned", "Squad" }
+
+-- Squads: bodyguards that spawn as companions ---------------------------------------------------------
+
+local SQUADS = {
+    { "Story crew", { "Character.Judy", "Character.Panam", "Character.Jackie", "Character.Takemura" } },
+    { "NCPD patrol", { "Character.arr_ncpd_constable_ranged1_lexington_ma", "Character.arr_ncpd_inspector_ranged1_lexington_ma",
+                       "Character.arr_ncpd_investigator_officer_omaha_wa", "Character.arr_ncpd_enforcer_shotgun2_tactician_ma_rare" } },
+    { "MaxTac", { "Character.maxtac_av_mantis_wa", "Character.maxtac_av_riffle_ma", "Character.maxtac_av_LMG_mb",
+                  "Character.maxtac_av_sniper_wa_elite" } },
+    { "Arasaka", { "Character.arasaka_ranger1_ranged2_masamune_ma", "Character.arasaka_ranger1_ranged2_shingen_wa",
+                   "Character.arasaka_ninja_fmelee3_katana_wa_elite", "Character.arasaka_sniper_sniper3_ashura_ma_elite" } },
+    { "Valentinos", { "Character.arr_valentinos_grunt1_ranged1_nova_ma", "Character.arr_valentinos_grunt1_ranged1_nue_wa",
+                      "Character.arr_valentinos_grunt2_ranged2_ajax_ma", "Character.arr_valentinos_elite2_ranged3_dual_ma_rare" } },
+    { "Militech", { "Character.arr_militech_ranger1_ranged1_saratoga_ma", "Character.arr_militech_ranger2_ranged2_omaha_ma",
+                    "Character.arr_militech_ranger1_ranged1_saratoga_ma", "Character.arr_militech_ranger2_ranged2_omaha_ma" } },
+}
+Spawner.SQUADS = SQUADS
+
+local function IsSquadMember(entry)
+    return entry.kind == "npc" and type(entry.opts) == "table" and entry.opts.mode == "companion"
+end
+
+function Spawner.SquadSize()
+    local n = 0
+    for _, entry in ipairs(E.list) do if IsSquadMember(entry) then n = n + 1 end end
+    return n
+end
+
+---Runs fn(npc) on every companion spawned by the menu, on the next game update.
+function Spawner.SquadDo(label, fn)
+    Core.Defer(label, function()
+        local n = 0
+        for _, entry in ipairs(E.list) do
+            if IsSquadMember(entry) then
+                local ent = E.Resolve(entry.id)
+                if ent and pcall(fn, ent) then n = n + 1 end
+            end
+        end
+        Core.Notify(string.format("%s: %d squad member(s)", label, n), n > 0 and "ok" or "info")
+    end)
+end
+
+---Companions fight whoever is hostile to you, so "attack" marks the NPC under the crosshair hostile.
+function Spawner.SquadAttack()
+    Core.Defer("Squad attack", function()
+        local target = E.LookedAt()
+        if not target or not E.IsNPC(target) or E.EntryFor(target) then
+            Core.Notify("Look at the NPC your squad should attack.", "warn")
+            return
+        end
+        E.SetAttitude(target, "hostile")
+        Core.Notify("Target marked hostile: your squad will engage.")
+    end)
+end
+
+function Spawner.DismissSquad()
+    Core.Defer("Dismiss squad", function()
+        local n = 0
+        for i = #E.list, 1, -1 do
+            local entry = E.list[i]
+            if IsSquadMember(entry) and E.Despawn(entry, true) then n = n + 1 end
+        end
+        Core.Notify(string.format("Squad dismissed: %d", n), "info")
+    end)
+end
+
+local function DrawSquad(now)
+    W.Section("Call a squad", "four bodyguards who follow you and fight your enemies")
+    for i, squad in ipairs(SQUADS) do
+        if (i - 1) % 3 ~= 0 then ImGui.SameLine() end
+        if W.Button(squad[1] .. "##squad", 150) then
+            local index = i
+            Core.Defer("spawn squad", function() Spawner.SpawnSquad(index) end)
+        end
+    end
+    W.Help("Squads count towards the NPC limit on the Spawned tab. Any NPC you spawn as a companion is part of the squad too.")
+
+    W.Section("Squad orders", Spawner.SquadSize() .. " in the squad")
+    if W.Primary("Follow me", 110) then Spawner.SquadDo("Following", E.FollowPlayer) end
+    ImGui.SameLine()
+    if W.Button("Hold here", 110) then Spawner.SquadDo("Holding", function(npc) return E.HoldPosition(npc, 600) end) end
+    ImGui.SameLine()
+    if W.Button("Bring to me", 110) then Spawner.SquadDo("Brought", E.BringToPlayer) end
+    ImGui.SameLine()
+    if W.Button("Attack my target", 140) then Spawner.SquadAttack() end
+    if W.Confirm("dismisssquad", "Dismiss squad", now, 130) then Spawner.DismissSquad() end
+end
 
 function Spawner.Draw(now)
     if DrawUnavailable() then return end
     local v = Config.data.values
-    local tab, changed = W.Segmented("spawntab", { TABS[1], TABS[2], string.format("%s (%d)", TABS[3], #E.list) },
-        Core.Clamp(v.spawnerTab or 1, 1, 3))
+    local tab, changed = W.Segmented("spawntab", { TABS[1], TABS[2], string.format("%s (%d)", TABS[3], #E.list), TABS[4] },
+        Core.Clamp(v.spawnerTab or 1, 1, 4))
     if changed then v.spawnerTab = tab; Config.Touch() end
     DrawStatus()
     if tab == 1 then DrawNpcs()
     elseif tab == 2 then DrawVehicles()
-    else DrawSpawned(now) end
+    elseif tab == 3 then DrawSpawned(now)
+    else DrawSquad(now) end
 end
 
 return Spawner

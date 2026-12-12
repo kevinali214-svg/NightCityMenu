@@ -136,11 +136,12 @@ local player = obj({
     GetActiveWeapon = function() return obj({ GetItemID = function() return magic("itemId") end }, "weapon") end,
     IsPlayer = function() return true end,
     SetWarningMessage = function() end,
+    SetInvisible = function(_, on) state.invisible = on end,
 }, "player")
 
 -- Fake world: spawned entities (Codeware's DynamicEntitySystem) and a few NPCs on the street ---------
 local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0,
-                gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0 }
+                gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0, tags = 0 }
 EAIAttitude = { AIA_Friendly = "AIA_Friendly", AIA_Neutral = "AIA_Neutral", AIA_Hostile = "AIA_Hostile" }
 
 local function fakeEntity(id, kind, record)
@@ -326,6 +327,7 @@ Game = obj({
     end,
     GetTargetingSystem = function() return obj({
         GetLookAtObject = function() return world.street[901].handle end,
+        GetLookAtPosition = function() return state.lookAt end,
         GetTargetParts = function()
             local parts = {}
             for _, e in pairs(world.street) do
@@ -342,6 +344,14 @@ CName = { new = function(s) return s end }
 IsDefined = function(x) return x ~= nil end
 NewObject = function(name) return obj({ SetVector4 = function() end, SetWorldPosition = function() end }, name) end
 gamedataAttackType = { Ranged = "Ranged", Explosion = "Explosion", Melee = "Melee" }
+GameObject = {
+    TagObject = function(o)
+        assert(o ~= nil, "TagObject arg")
+        if state.noTagging then error("TagObject unavailable") end
+        world.tags = world.tags + 1
+    end,
+    UntagObject = function(o) assert(o ~= nil, "UntagObject arg") world.tags = world.tags - 1 end,
+}
 if not BARE then
     CombatGadgetHelper = {
         SpawnAttack = function(source, radius, record, instigator)
@@ -576,7 +586,7 @@ local pages = { "player", "combat", "progression", "inventory", "vehicles", "wor
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
-        for tab = 1, (p == "spawner" and 3 or 1) do
+        for tab = 1, (p == "spawner" and 4 or 1) do
             M("modules/config").data.values.spawnerTab = tab
             clickAll = click
             frame()
@@ -863,7 +873,7 @@ if STRESS then
     for round = 1, 60 do
         for _, p in ipairs(pages) do
             cfg.settings.lastPage = p
-            cfg.values.spawnerTab = (round % 3) + 1
+            cfg.values.spawnerTab = (round % 4) + 1
             clickAll = (round % 2 == 0); timed(0.016); clickAll = false; timed(0.016)
         end
         for i = 1, 30 do E.Request("npc", "Character.fake_npc_" .. i, "spam"); E.Request("vehicle", "Vehicle.v_fake_" .. i, "spam") end
@@ -1155,6 +1165,111 @@ if not CHAOS then
     F.Set("freezetime", true, true)
     check(not F.byId.timelapse.enabled, "freezing time switches the time lapse off")
     F.Set("freezetime", false, true)
+
+    -- Aim powers
+    local s1, a1 = world.statuses, world.attacks
+    C.Power("shock"); frame(0.02)
+    check(world.statuses == s1 + 1 and world.lastStatus == "BaseStatusEffect.Electrocuted", "Shock power hits the NPC under the crosshair")
+    C.Power("blast"); frame(0.02)
+    check(world.attacks == a1, "Blast power refuses a target right next to the player")
+    state.playerPos = { x = 100, y = 100, z = 30 }
+    if not BARE then
+        C.Power("blast"); frame(0.02)
+        check(world.attacks == a1 + 1, "Blast power spawns an attack on a distant target")
+    end
+    state.playerPos = nil
+    local k0 = world.kills
+    C.Power("kill"); frame(0.02)
+    check(world.kills == k0 + 1, "Kill power kills the NPC under the crosshair")
+    C.Power("nonsense"); frame(0.02)                               -- unknown power: ignored
+
+    -- Auras
+    for _, e in pairs(world.street) do e.att = "AIA_Neutral" end
+    world.street[904].att = "AIA_Hostile"
+    local k1 = world.kills
+    F.Set("killaura", true, true)
+    for i = 1, 4 do frame(0.2) end
+    check(world.street[904].dead == true and not world.street[905].dead, "kill aura kills hostile NPCs and nobody else")
+    F.Set("killaura", false, true)
+    local f0, u0 = world.freezes, world.unfreezes
+    F.Set("freezeaura", true, true)
+    for i = 1, 4 do frame(0.2) end
+    check(world.freezes >= f0 + 5, "freeze aura freezes the NPCs around the player (" .. (world.freezes - f0) .. ")")
+    local f1 = world.freezes
+    for i = 1, 6 do frame(0.2) end
+    check(world.freezes == f1, "freeze aura freezes each NPC only once")
+    F.Set("freezeaura", false, true)
+    check(world.unfreezes >= u0 + 5, "switching the freeze aura off thaws them")
+
+    -- Stealth and senses
+    F.Set("invisible", true, true)
+    check(state.invisible == true, "invisibility is switched on for the player")
+    F.Set("invisible", false, true)
+    check(state.invisible == false, "invisibility is switched off again")
+    local g0 = world.tags
+    F.Set("tagnpcs", true, true)
+    for i = 1, 5 do frame(0.5) end
+    check(world.tags == g0 + 5, "nearby NPCs are outlined once each (" .. (world.tags - g0) .. ")")
+    F.Set("tagnpcs", false, true)
+    check(world.tags == g0, "outlines are removed when the option is switched off")
+    -- A game where tagging fails: the option announces that and switches itself off.
+    state.noTagging = true
+    local expectTag, nTag = EXPECT_ERRORS, #EXPECTED
+    EXPECT_ERRORS = true
+    F.Set("tagnpcs", true, true)
+    for i = 1, 5 do frame(0.5) end
+    EXPECT_ERRORS = expectTag
+    check(#EXPECTED - nTag == 1, "the tagging failure is announced once (" .. (#EXPECTED - nTag) .. ")")
+    for i = #EXPECTED, nTag + 1, -1 do table.remove(EXPECTED, i) end
+    check(not F.byId.tagnpcs.enabled, "the outline option switches itself off when tagging does not work")
+    state.noTagging = false
+
+    -- Travel
+    local T = M("modules/pages/teleport")
+    check(T.ToPin() == false, "no map pin remembered yet")
+    local onPin = observer("gameuiWorldMapMenuGameController", "TrackCustomPositionMappin")
+    check(onPin ~= nil, "the world map is observed for pins")
+    onPin({ selectedMappin = { GetMappin = function() return { GetWorldPosition = function() return { x = 300, y = -200, z = 12 } end } end } })
+    onPin(magic("map controller"))                                 -- a pin that cannot be read changes nothing
+    check(T.travel.pin and T.travel.pin.x == 300, "the pin's position is remembered")
+    state.trackTeleports = true
+    world.gods = {}
+    T.ToPin()
+    check(state.playerPos and state.playerPos.x == 300 and state.playerPos.y == -200 and state.playerPos.z > 12, "teleported to the map pin, slightly above it")
+    check(world.gods.NightCityMenuTravel == 1, "protected right after a pin teleport")
+    for i = 1, 60 do frame(0.2) end
+    check(world.gods.NightCityMenuTravel == 0, "pin teleport protection ends")
+    state.playerPos = { x = 0, y = 0, z = 0 }
+    state.lookAt = { x = 0, y = 50, z = 0 }
+    T.ToLook()
+    check(math.abs(state.playerPos.y - 49) < 0.01, "teleport to where I look stops one metre short (y=" .. state.playerPos.y .. ")")
+    state.lookAt = { x = 0, y = 0, z = 0 }
+    local before = state.playerPos.y
+    T.ToLook()
+    check(state.playerPos.y == before, "looking at nothing teleports nowhere")
+    state.lookAt = nil
+    T.ToLook()
+    state.trackTeleports, state.playerPos = false, nil
+
+    -- Squads
+    if not BARE then
+        local S = M("modules/pages/spawner")
+        E.DespawnAll(); for i = 1, 5 do frame(0.1) end
+        cfg.values.spawnLimitNpc = 12
+        local queued = S.SpawnSquad(1)
+        check(queued >= 2, "a squad preset queues its members (" .. queued .. ")")
+        for i = 1, 160 do frame(0.05) end                       -- (the spawn queue pauses at very low frame rates)
+        check(E.Count("npc") == queued, "squad members spawned (" .. E.Count("npc") .. " of " .. queued .. ")")
+        local c0 = world.commands
+        S.SquadDo("Following", E.FollowPlayer); frame(0.02)
+        check(world.commands == c0 + queued, "a squad order reaches every member")
+        world.street[905].att = "AIA_Neutral"
+        S.SquadAttack(); frame(0.02)
+        check(world.street[901].att == "AIA_Hostile", "squad attack marks the looked-at NPC hostile")
+        S.DismissSquad(); for i = 1, 5 do frame(0.1) end
+        check(E.Count("npc") == 0, "squad dismissed")
+        check(S.SpawnSquad(99) == 0, "unknown squad preset does nothing")
+    end
 
     -- Getting into a vehicle
     local m0 = world.mounts

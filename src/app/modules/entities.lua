@@ -363,6 +363,15 @@ function E.UnlockVehicle(vehicle)
     return true
 end
 
+---True when the NPC currently treats the player as an enemy.
+function E.IsHostile(npc)
+    local ok, hostile = pcall(function()
+        local a = npc:GetAttitudeAgent():GetAttitudeTowards(Core.Player():GetAttitudeAgent())
+        return string.find(string.lower(tostring(a.value)), "hostile", 1, true) ~= nil
+    end)
+    return ok and hostile == true
+end
+
 ---Puts the player into a seat of `vehicle` (the driver's seat by default).
 function E.EnterVehicle(vehicle, seat)
     local player = Core.Player()
