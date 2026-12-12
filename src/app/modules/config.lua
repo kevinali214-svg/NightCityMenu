@@ -49,6 +49,7 @@ local function Defaults()
         recentSpawns = {},          -- { kind, record, label }, newest first
         snippets = {},              -- Lua console: { name, code }
         weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
+        pinned = {},                -- [featureId] = true: toggles shown in Favourites on the Player page
     }
 end
 

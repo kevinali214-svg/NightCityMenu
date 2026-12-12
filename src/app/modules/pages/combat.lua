@@ -95,6 +95,23 @@ WeaponFeature({
     end,
 })
 
+Features.Define({
+    id = "autoammo", page = "combat", group = "Weapons",
+    name = "Auto ammo top-up",
+    desc = "Whenever one of your ammo types drops below 150 rounds, 500 more are added.",
+    tick = 5,
+    update = function(player)
+        local ts = Game.GetTransactionSystem()
+        for _, name in ipairs({ "Ammo.HandgunAmmo", "Ammo.RifleAmmo", "Ammo.ShotgunAmmo", "Ammo.SniperRifleAmmo" }) do
+            pcall(function()
+                local item = ItemID.FromTDBID(TweakDBID.new(name))
+                local have = ts:GetItemQuantity(player, item)
+                if type(have) == "number" and have < 150 then ts:GiveItem(player, item, 500) end
+            end)
+        end
+    end,
+})
+
 -- Weapon tuning: applies to the weapon in your hands, and to each weapon as you draw it ----------------
 
 local firerate = WeaponFeature({

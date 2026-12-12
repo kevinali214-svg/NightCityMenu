@@ -141,11 +141,87 @@ Features.Define({
     end,
 })
 
+-- Chaos ----------------------------------------------------------------------------------------------
+
+local CHAOS_RADIUS = 30
+
+local CHAOS = {
+    riot = { "Riot", function(E, player)
+        local npcs = {}
+        for _, npc in ipairs(E.NPCsAround(CHAOS_RADIUS, 30)) do
+            if not E.EntryFor(npc) then npcs[#npcs + 1] = npc end
+        end
+        local links = 0
+        for i, a in ipairs(npcs) do
+            for j, b in ipairs(npcs) do
+                if i ~= j and pcall(function()
+                    a:GetAttitudeAgent():SetAttitudeTowards(b:GetAttitudeAgent(), EAIAttitude.AIA_Hostile)
+                end) then links = links + 1 end
+            end
+        end
+        return #npcs, links > 0
+    end },
+    knockdown = { "Mass knockdown", function(E, player)
+        local n = 0
+        for _, npc in ipairs(E.NPCsAround(CHAOS_RADIUS, 40)) do
+            if not E.EntryFor(npc) and pcall(function()
+                Game.GetStatusEffectSystem():ApplyStatusEffect(npc:GetEntityID(), TweakDBID.new("BaseStatusEffect.Knockdown"),
+                    player:GetRecordID(), player:GetEntityID())
+            end) then n = n + 1 end
+        end
+        return n, n > 0
+    end },
+    purge = { "Purge", function(E)
+        local n = 0
+        for _, npc in ipairs(E.NPCsAround(CHAOS_RADIUS, 40)) do
+            if not E.EntryFor(npc) and pcall(E.SetAttitude, npc, "hostile") then n = n + 1 end
+        end
+        return n, n > 0
+    end },
+    vehicles = { "Blow up vehicles", function(E)
+        local n = 0
+        for _, vehicle in ipairs(E.VehiclesAround(CHAOS_RADIUS + 10, 15)) do
+            if pcall(E.ExplodeVehicle, vehicle) then n = n + 1 end
+        end
+        return n, n > 0
+    end },
+}
+local CHAOS_ORDER = { "riot", "knockdown", "purge", "vehicles" }
+
+---Runs a chaos action on the next game update. NPCs and vehicles you spawned are left out.
+function World.Chaos(id)
+    local action = CHAOS[id]
+    if not action then return end
+    Core.Defer("chaos " .. id, function()
+        local player = Core.Player()
+        if not player then Core.Notify("Load a save first.", "warn") return end
+        local E = require("modules/entities")
+        local ok, count, worked = pcall(action[2], E, player)
+        if not ok then
+            Core.LogOnce("chaos " .. id .. ": " .. tostring(count))
+            Core.Notify(action[1] .. " does not work in this game version.", "error")
+        elseif not worked then
+            Core.Notify(action[1] .. ": nobody and nothing in range.", "info")
+        else
+            Core.Notify(string.format("%s: %d affected", action[1], count))
+        end
+    end)
+end
+
+local function DrawChaos(now)
+    W.Section("Chaos", "everyone and everything within " .. CHAOS_RADIUS .. " m")
+    for i, id in ipairs(CHAOS_ORDER) do
+        if i > 1 then ImGui.SameLine() end
+        if W.Confirm("chaos" .. id, CHAOS[id][1], now, 150) then World.Chaos(id) end
+    end
+    W.Help("Riot turns nearby NPCs against each other; armed NPCs fight, ordinary passers-by mostly run. Purge turns them all against you. NPCs and vehicles you spawned are left out.")
+end
+
 -- Drawing --------------------------------------------------------------------------------------------
 
 local draft = { hour = nil, minute = nil }
 
-function World.DrawActions()
+function World.DrawActions(now)
     local c = Core.cache
     W.Section("Clock", string.format("%02d:%02d", c.hour or 0, c.minute or 0))
 
@@ -168,6 +244,10 @@ function World.DrawActions()
     if ImGui.SmallButton("-1h") then World.SetTime(((c.hour or 0) - 1) % 24, c.minute or 0) end
     ImGui.SameLine()
     if ImGui.SmallButton("+1h") then World.SetTime(((c.hour or 0) + 1) % 24, c.minute or 0) end
+    ImGui.SameLine()
+    if ImGui.SmallButton("+6h") then World.SetTime(((c.hour or 0) + 6) % 24, c.minute or 0) end
+    ImGui.SameLine()
+    if ImGui.SmallButton("+12h") then World.SetTime(((c.hour or 0) + 12) % 24, c.minute or 0) end
 
     W.Section("Weather")
     local v = Config.data.values
@@ -179,6 +259,7 @@ function World.DrawActions()
         if pressed then World.SetWeather(i) end
     end
     if W.Button("Natural cycle", 228) then World.ResetWeather() end
+    DrawChaos(now or Core.time)
 end
 
 return World

@@ -93,6 +93,66 @@ function Vehicles.Boost(height)
     end)
 end
 
+-- Tools for the vehicle you are in ------------------------------------------------------------------
+
+local function OnMounted(label, fn)
+    Core.Defer(label, function()
+        local v = Mounted()
+        if not v then Core.Notify("You are not in a vehicle.", "warn") return end
+        local ok, err = pcall(fn, v)
+        if ok then
+            Core.Notify(label .. ".")
+        else
+            Core.LogOnce(label .. ": " .. tostring(err))
+            Core.Notify(label .. " does not work on this vehicle or game version.", "error")
+        end
+    end)
+end
+
+function Vehicles.Engine(on)
+    OnMounted(on and "Engine on" or "Engine off", function(v) v:TurnEngineOn(on) end)
+end
+
+function Vehicles.Brake()
+    OnMounted("Brakes held for 3 s", function(v) v:ForceBrakesFor(3.0) end)
+end
+
+function Vehicles.Sirens(on)
+    OnMounted(on and "Sirens on" or "Sirens off", function(v) v.vehicleComponent:ToggleSiren(on, on) end)
+end
+
+-- Tools for the vehicle you are looking at ------------------------------------------------------------
+
+local function OnLookedAt(label, fn)
+    Core.Defer(label, function()
+        local E = require("modules/entities")
+        local target = E.LookedAt()
+        if not (target and E.IsVehicle(target)) then Core.Notify("Look at a vehicle first.", "warn") return end
+        local ok, err = pcall(fn, target, E)
+        if ok then
+            if err ~= false then Core.Notify(label .. ".") end
+        else
+            Core.LogOnce(label .. ": " .. tostring(err))
+            Core.Notify(label .. " does not work in this game version.", "error")
+        end
+    end)
+end
+
+function Vehicles.ExplodeTarget()
+    OnLookedAt("Vehicle blown up", function(v, E) return E.ExplodeVehicle(v) end)
+end
+
+function Vehicles.LaunchTarget()
+    OnLookedAt("Vehicle launched", function(v)
+        local pos = v:GetWorldPosition()
+        Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + 20, 1), EulerAngles.new(0, 0, v:GetWorldYaw()))
+    end)
+end
+
+function Vehicles.EnterTarget(seat)
+    OnLookedAt("Getting in", function(v, E) return E.EnterVehicle(v, seat) end)
+end
+
 -- Garage ---------------------------------------------------------------------------------------------
 
 local garage = { list = nil, query = "", filter = 0 }
@@ -185,21 +245,26 @@ function Vehicles.Draw(now)
     if W.Button("Flip upright", 120) then Vehicles.Flip() end
     ImGui.SameLine()
     if W.Button("Lift +5 m", 100) then Vehicles.Boost(5) end
+    if W.Button("Engine on", 110) then Vehicles.Engine(true) end
+    ImGui.SameLine()
+    if W.Button("Engine off", 110) then Vehicles.Engine(false) end
+    ImGui.SameLine()
+    if W.Button("Brake", 80) then Vehicles.Brake() end
+    ImGui.SameLine()
+    if W.Button("Sirens on", 100) then Vehicles.Sirens(true) end
+    ImGui.SameLine()
+    if W.Button("Sirens off", 100) then Vehicles.Sirens(false) end
     W.EndDisabled()
 
     W.Section("Any vehicle", "take the one in front of you")
-    if W.Primary("Get into the vehicle I am looking at") then
-        Core.Defer("enter vehicle", function()
-            local E = require("modules/entities")
-            local target = E.LookedAt()
-            if target and E.IsVehicle(target) then
-                E.EnterVehicle(target)
-            else
-                Core.Notify("Look at a vehicle first.", "warn")
-            end
-        end)
-    end
-    W.Help("Puts you in the driver's seat, locked or not. Vehicles you spawn can also be entered from NPC Control.")
+    if W.Primary("Drive it", 110) then Vehicles.EnterTarget(nil) end
+    ImGui.SameLine()
+    if W.Button("Ride as passenger", 150) then Vehicles.EnterTarget("seat_front_right") end
+    ImGui.SameLine()
+    if W.Button("Launch it", 100) then Vehicles.LaunchTarget() end
+    ImGui.SameLine()
+    if W.Confirm("explodeveh", "Blow it up", now, 110) then Vehicles.ExplodeTarget() end
+    W.Help("These act on the vehicle under your crosshair, locked or not. Sirens only exist on police vehicles.")
 
     W.Section("Spawn a vehicle", "any vehicle in the game, including modded ones")
     if W.Primary("Open the vehicle spawner") then

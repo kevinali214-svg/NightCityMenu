@@ -363,6 +363,46 @@ function E.UnlockVehicle(vehicle)
     return true
 end
 
+---Vehicles around the player (not the one the player is in).
+function E.VehiclesAround(radius, max)
+    local player = Core.Player()
+    local out = {}
+    if not player then return out end
+    local ok, err = pcall(function()
+        local query = Game["TSQ_ALL;"]()
+        query.maxDistance = radius
+        local success, parts = Game.GetTargetingSystem():GetTargetParts(player, query)
+        if not success or not parts then return end
+        local mine = player:GetMountedVehicle()
+        local mineKey = mine and E.Key(mine:GetEntityID()) or nil
+        local seen = {}
+        for _, part in ipairs(parts) do
+            if #out >= (max or 15) then break end
+            local ent = part:GetComponent(part):GetEntity()
+            if ent and E.IsVehicle(ent) then
+                local key = E.Key(ent:GetEntityID())
+                if not seen[key] and key ~= mineKey then
+                    seen[key] = true
+                    table.insert(out, ent)
+                end
+            end
+        end
+    end)
+    if not ok then Core.Log("warn", "Nearby vehicle search unavailable: " .. tostring(err)) end
+    return out
+end
+
+---Blows a vehicle up: the game's own vehicle explosion, or a grenade blast on it when that is unavailable.
+function E.ExplodeVehicle(vehicle)
+    local player = Core.Player()
+    if not player then return false end
+    if pcall(function() vehicle.vehicleComponent:ExplodeVehicle(player) end) then return true end
+    local record = TweakDB:GetRecord("Attacks.FragGrenade")
+    if record == nil then error("attack record missing") end
+    CombatGadgetHelper.SpawnAttack(vehicle, 5, record, player)
+    return true
+end
+
 ---True when the NPC currently treats the player as an enemy.
 function E.IsHostile(npc)
     local ok, hostile = pcall(function()

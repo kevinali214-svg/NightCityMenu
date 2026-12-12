@@ -71,13 +71,26 @@ function UI.Guard(label, fn, ...)
     return ok
 end
 
+---Pins a toggle to (or removes it from) the Favourites card on the Player page.
+function UI.TogglePin(id)
+    if not Features.byId[id] then return end
+    local pinned = Config.data.pinned
+    pinned[id] = (not pinned[id]) or nil
+    Config.Touch()
+    Core.Notify(Features.byId[id].name .. (pinned[id] and " pinned to Favourites" or " removed from Favourites"), "info")
+end
+
 ---One toggle: name on the left, switch on the right. The description is a tooltip in compact mode.
 local function DrawFeature(f, showPage)
     local p = Theme.current
     ImGui.PushID(f.id)
     ImGui.AlignTextToFramePadding()
     Theme.Text(f.enabled and p.accent or p.text, f.name)
-    if f.desc and f.desc ~= "" then W.Tooltip(f.desc) end
+    if ImGui.IsItemClicked and ImGui.IsItemClicked(1) then
+        local id = f.id
+        Core.Defer("pin", function() UI.TogglePin(id) end)
+    end
+    if f.desc and f.desc ~= "" then W.Tooltip(f.desc .. "\n\nRight-click the name to pin it to Favourites.") end
     if showPage then
         ImGui.SameLine()
         W.Dim(f.page)
@@ -106,6 +119,18 @@ end
 local function DrawFeatureGroups(pageId)
     local page = Features.pages[pageId]
     if not page then return end
+    if pageId == "player" then
+        local favourites = {}
+        for _, f in ipairs(Features.list) do
+            if Config.data.pinned[f.id] then favourites[#favourites + 1] = f end
+        end
+        if #favourites > 0 then
+            W.BeginCard("Favourites", "right-click a toggle's name to pin or unpin it")
+            ImGui.PushID("favourites")
+            for _, f in ipairs(favourites) do DrawFeature(f, true) end
+            ImGui.PopID()
+        end
+    end
     local avail = ImGui.GetContentRegionAvail()
     if avail < 560 or #page.groupOrder < 2 then
         -- The last card stays open: a page's own controls that follow (before its first section)

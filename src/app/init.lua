@@ -57,6 +57,9 @@ for _, p in ipairs(Combat.POWERS) do
     local id = p.id
     hotkey("power_" .. id, "Aim power: " .. p.label .. " what I am looking at", function() Combat.Power(id) end)
 end
+hotkey("quicksave", "Quick save", Player.QuickSave)
+hotkey("clearfx", "Clear negative effects on me", Player.ClearNegative)
+hotkey("explodeveh", "Blow up the vehicle I am looking at", Vehicles.ExplodeTarget)
 hotkey("tppin", "Teleport to the map pin", function() Core.Defer("teleport to pin", Teleport.ToPin) end)
 hotkey("tplook", "Teleport to where I am looking", function() Core.Defer("teleport to look", Teleport.ToLook) end)
 hotkey("squadfollow", "Squad: follow me", function() Spawner.SquadDo("Following", Entities.FollowPlayer) end)

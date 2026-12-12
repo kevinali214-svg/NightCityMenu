@@ -430,11 +430,99 @@ function Player.RefillAll()
     end)
 end
 
+-- Self effects: the game's own buffs, put on the player ------------------------------------------------
+
+Player.SELF_EFFECTS = {
+    { "Berserk",         "BaseStatusEffect.BerserkPlayerBuff" },
+    { "Sandevistan",     "BaseStatusEffect.SandevistanPlayerBuff" },
+    { "Kerenzikov",      "BaseStatusEffect.KerenzikovPlayerBuff" },
+    { "Optical camo",    "BaseStatusEffect.OpticalCamoPlayerBuffLegendary" },
+    { "Combat stim",     "BaseStatusEffect.CombatStim" },
+    { "Health booster",  "BaseStatusEffect.HealthBooster" },
+    { "Stamina booster", "BaseStatusEffect.StaminaBooster" },
+    { "RAM booster",     "BaseStatusEffect.MemoryBooster" },
+    { "Carry booster",   "BaseStatusEffect.CarryCapacityBooster" },
+    { "Drunk",           "BaseStatusEffect.Drunk" },
+}
+local NEGATIVE_EFFECTS = {
+    "PlayerBleeding", "PlayerBurning", "PlayerPoisoned", "PlayerElectrocuted", "PlayerExhausted",
+    "Bleeding", "Burning", "Poisoned", "Electrocuted", "Blind", "Stun", "Drunk", "AlcoholDebuff", "Exhausted",
+    "CyberwareMalfunction", "Wounded", "CrippledArmLeft", "CrippledArmRight", "CrippledLegLeft", "CrippledLegRight",
+}
+
+function Player.SelfEffect(index)
+    local effect = Player.SELF_EFFECTS[index]
+    if not effect then return end
+    Core.Defer("self effect", function()
+        Core.WithPlayer(effect[1], function(player)
+            local id = player:GetEntityID()
+            Game.GetStatusEffectSystem():ApplyStatusEffect(id, TweakDBID.new(effect[2]), player:GetRecordID(), id)
+            Core.Notify(effect[1] .. " applied.")
+        end)
+    end)
+end
+
+local function RemoveEffect(player, name)
+    local id = TweakDBID.new("BaseStatusEffect." .. name)
+    if pcall(function() StatusEffectHelper.RemoveStatusEffect(player, id) end) then return true end
+    return pcall(function() Game.GetStatusEffectSystem():RemoveStatusEffect(player:GetEntityID(), id) end)
+end
+
+function Player.ClearNegative()
+    Core.Defer("clear effects", function()
+        local player = Core.Player()
+        if not player then Core.Notify("Load a save first.", "warn") return end
+        local n = 0
+        for _, name in ipairs(NEGATIVE_EFFECTS) do
+            if RemoveEffect(player, name) then n = n + 1 end
+        end
+        if n == 0 then
+            Core.Notify("Clearing effects does not work in this game version.", "error")
+        else
+            Core.Notify("Negative effects cleared.")
+        end
+    end)
+end
+
+function Player.QuickSave()
+    Core.Defer("quick save", function()
+        if not Core.Player() then Core.Notify("Load a save first.", "warn") return end
+        local ok, err = pcall(function()
+            local handler = GetSingleton("inkMenuScenario"):GetSystemRequestsHandler()
+            local locked = false
+            pcall(function() locked = handler:IsSavingLocked() == true end)
+            if locked then error("locked", 0) end
+            handler:QuickSave()
+        end)
+        if ok then
+            Core.Notify("Quick save requested.")
+        elseif tostring(err) == "locked" then
+            Core.Notify("The game does not allow saving right now.", "warn")
+        else
+            Core.LogOnce("quick save: " .. tostring(err))
+            Core.Notify("Quick save does not work in this game version.", "error")
+        end
+    end)
+end
+
+local function DrawSelfEffects()
+    W.Section("Self effects", "the game's own buffs, on you")
+    for i, effect in ipairs(Player.SELF_EFFECTS) do
+        if (i - 1) % 5 ~= 0 then ImGui.SameLine() end
+        if W.Button(effect[1] .. "##self", 124) then Player.SelfEffect(i) end
+    end
+    if W.Primary("Clear negative effects") then Player.ClearNegative() end
+    W.Help("Each buff runs for the game's normal duration. Clear removes burning, bleeding, poison, shock, blindness, drunkenness and crippled limbs.")
+end
+
 function Player.DrawActions()
     W.Section("Quick actions")
     if W.Primary("Heal", 120) then Player.Heal() end
     ImGui.SameLine()
     if W.Button("Refill everything", 160) then Player.RefillAll() end
+    ImGui.SameLine()
+    if W.Button("Quick save", 120) then Player.QuickSave() end
+    DrawSelfEffects()
 
     W.Section("Wanted level")
     local v = Config.data.values

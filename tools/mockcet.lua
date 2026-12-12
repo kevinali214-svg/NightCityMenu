@@ -141,7 +141,8 @@ local player = obj({
 
 -- Fake world: spawned entities (Codeware's DynamicEntitySystem) and a few NPCs on the street ---------
 local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0,
-                gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0, tags = 0 }
+                gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0, tags = 0,
+                removed = 0, cars = {}, exploded = 0, engine = 0, brakes = 0, sirens = 0, quicksaves = 0, riot = 0 }
 EAIAttitude = { AIA_Friendly = "AIA_Friendly", AIA_Neutral = "AIA_Neutral", AIA_Hostile = "AIA_Hostile" }
 
 local function fakeEntity(id, kind, record)
@@ -161,11 +162,20 @@ local function fakeEntity(id, kind, record)
         }, "controller") end,
         GetAttitudeAgent = function() return obj({
             SetAttitudeGroup = function() end, GetAttitudeGroup = function() return "player" end,
-            SetAttitudeTowards = function(_, _, a) e.att = a end,
+            SetAttitudeTowards = function(_, other, a)
+                if type(other) == "table" and rawget(other, "npcAgent") then world.riot = world.riot + 1 else e.att = a end
+            end,
+            npcAgent = true,
             GetAttitudeTowards = function() return { value = e.att } end,
         }, "attitude") end,
         GetVehiclePS = function() return obj({ UnlockAllVehDoors = function() e.unlocked = true end }, "vehPS") end,
-        vehicleComponent = obj({ RepairVehicle = function() e.repaired = true end }, "vc"),
+        vehicleComponent = obj({
+            RepairVehicle = function() e.repaired = true end,
+            ExplodeVehicle = function(_, who) assert(who ~= nil, "ExplodeVehicle instigator") world.exploded = world.exploded + 1 end,
+            ToggleSiren = function(_, a, b) assert(type(a) == "boolean" and type(b) == "boolean", "ToggleSiren args") world.sirens = world.sirens + 1 end,
+        }, "vc"),
+        TurnEngineOn = function(_, on) assert(type(on) == "boolean", "TurnEngineOn arg") world.engine = world.engine + 1 end,
+        ForceBrakesFor = function(_, s) assert(type(s) == "number", "ForceBrakesFor arg") world.brakes = world.brakes + 1 end,
     }, "entity")
     return e
 end
@@ -241,6 +251,8 @@ local gameTime = obj({ Hours = function() return 13 end, Minutes = function() re
 GetSingleton = function(name)
     return { GetSystemRequestsHandler = function() return {
         RequestSaveUserSettings = function() settingsState.saves = settingsState.saves + 1 end,
+        IsSavingLocked = function() return state.savingLocked == true end,
+        QuickSave = function() state.quicksaves = (state.quicksaves or 0) + 1 end,
     } end }
 end
 
@@ -328,16 +340,28 @@ Game = obj({
     GetTargetingSystem = function() return obj({
         GetLookAtObject = function() return world.street[901].handle end,
         GetLookAtPosition = function() return state.lookAt end,
-        GetTargetParts = function()
+        GetTargetParts = function(_, _, query)
             local parts = {}
             for _, e in pairs(world.street) do
                 parts[#parts + 1] = { GetComponent = function() return { GetEntity = function() return e.handle end } end }
+            end
+            if type(query) == "table" and query.all then
+                for _, e in pairs(world.cars) do
+                    parts[#parts + 1] = { GetComponent = function() return { GetEntity = function() return e.handle end } end }
+                end
             end
             return true, parts
         end,
     }, "targeting") end,
 }, "Game")
 rawset(Game, "TSQ_NPC;", function() return {} end)
+rawset(Game, "TSQ_ALL;", function() return { all = true } end)
+StatusEffectHelper = {
+    RemoveStatusEffect = function(target, id)
+        assert(target ~= nil and type(id) == "table", "RemoveStatusEffect args")
+        world.removed = world.removed + 1
+    end,
+}
 DynamicEntitySpec = { new = function() return {} end }
 AIFollowerRole = { new = function() return {} end }
 CName = { new = function(s) return s end }
@@ -1270,6 +1294,65 @@ if not CHAOS then
         check(E.Count("npc") == 0, "squad dismissed")
         check(S.SpawnSquad(99) == 0, "unknown squad preset does nothing")
     end
+
+    -- Chaos
+    local W2 = M("modules/pages/world")
+    for _, e in pairs(world.street) do e.att = "AIA_Neutral"; e.dead = nil end
+    world.riot = 0
+    W2.Chaos("riot"); frame(0.02)
+    check(world.riot == 20, "riot turns every nearby NPC against every other (5 NPCs = 20 links, got " .. world.riot .. ")")
+    local s2 = world.statuses
+    W2.Chaos("knockdown"); frame(0.02)
+    check(world.statuses == s2 + 5, "mass knockdown reaches every nearby NPC")
+    W2.Chaos("purge"); frame(0.02)
+    check(world.street[902].att == "AIA_Hostile" and world.street[905].att == "AIA_Hostile", "purge turns the street hostile to the player")
+    for _, e in pairs(world.street) do e.att = "AIA_Neutral" end
+    world.cars[1] = fakeEntity({ hash = 5001 }, "vehicle", "Vehicle.v_fake_2")
+    world.cars[2] = fakeEntity({ hash = 5002 }, "vehicle", "Vehicle.v_fake_3")
+    local x0 = world.exploded
+    W2.Chaos("vehicles"); frame(0.02)
+    check(world.exploded == x0 + 2, "every nearby vehicle is blown up (" .. (world.exploded - x0) .. ")")
+    W2.Chaos("nonsense"); frame(0.02)
+
+    -- Vehicle tools
+    local V = M("modules/pages/vehicles")
+    check(E.ExplodeVehicle(world.cars[1].handle) == true and world.exploded == x0 + 3, "a single vehicle can be blown up")
+    world.cars = {}
+    local e0, b0, r0 = world.engine, world.brakes, world.sirens
+    -- (the mock's own vehicle has no engine functions: these must fail politely, not throw)
+    V.Engine(true); V.Brake(); V.Sirens(true); frame(0.02)
+    local mp = world.mounts
+    local okSeat = pcall(E.EnterVehicle, fakeEntity({ hash = 5003 }, "vehicle", "Vehicle.v_fake_4").handle, "seat_front_right")
+    check(okSeat == false and world.mounts == mp, "the mock rejects a seat it does not know (passenger seat is passed through)")
+
+    -- Self effects
+    local P = M("modules/pages/player")
+    local s3, r3 = world.statuses, world.removed
+    P.SelfEffect(1); frame(0.02)
+    check(world.statuses == s3 + 1, "a self effect is applied to the player")
+    P.SelfEffect(999); frame(0.02)
+    check(world.statuses == s3 + 1, "an unknown self effect does nothing")
+    P.ClearNegative(); frame(0.02)
+    check(world.removed - r3 >= 10, "clearing negative effects removes each known one (" .. (world.removed - r3) .. ")")
+
+    -- Quality of life
+    local q0 = state.quicksaves or 0
+    P.QuickSave(); frame(0.02)
+    check((state.quicksaves or 0) == q0 + 1, "quick save asks the game to save")
+    state.savingLocked = true
+    P.QuickSave(); frame(0.02)
+    check((state.quicksaves or 0) == q0 + 1, "no quick save while the game has saving locked")
+    state.savingLocked = false
+    local UI2 = M("modules/ui")
+    cfg.pinned = {}
+    UI2.TogglePin("godmode"); check(cfg.pinned.godmode == true, "a toggle can be pinned to Favourites")
+    cfg.settings.lastPage = "player"; frame(0.02); frame(0.02)
+    UI2.TogglePin("godmode"); check(cfg.pinned.godmode == nil, "and unpinned again")
+    UI2.TogglePin("no_such_feature"); check(next(cfg.pinned) == nil, "unknown toggles cannot be pinned")
+    cfg.pinned = { no_such_feature = true, godmode = true }        -- a stale entry in the config is ignored
+    frame(0.02); frame(0.02)
+    cfg.pinned = {}
+    F.Set("autoammo", true, true); for i = 1, 3 do frame(2) end; F.Set("autoammo", false, true)
 
     -- Getting into a vehicle
     local m0 = world.mounts
