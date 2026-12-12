@@ -3,9 +3,26 @@
 local modDir = arg[1] or "."
 package.path = modDir .. "/?.lua;" .. package.path
 
+-- Profiles (environment variable NCM_PROFILE):
+--   full    everything, including hot reload of good and broken builds (default)
+--   bare    an older / stripped setup: no Codeware, no draw-list or newer ImGui functions, no debug library
+--   narrow  a tiny window and a small screen
+--   chaos   game API calls fail at random (NCM_SEED picks the sequence): nothing may escape an event
+--           and ImGui must end every frame balanced
+--   stress  huge databases, thousands of frames of clicking everything, spawn spam; reports timing
+local PROFILE = os.getenv("NCM_PROFILE") or "full"
+local SEED = tonumber(os.getenv("NCM_SEED")) or 1
+local CHAOS, BARE, NARROW, STRESS = PROFILE == "chaos", PROFILE == "bare", PROFILE == "narrow", PROFILE == "stress"
+math.randomseed(SEED)
+local chaosOn = false          -- switched on once the mod has loaded
+local CHAOS_RATE = 0.12
+
 local errors, infos = {}, {}
 EXPECT_ERRORS, EXPECTED = false, {}
 local function fail(msg) table.insert(errors, msg) end
+local function chaos(name)
+    if chaosOn and math.random() < CHAOS_RATE then error("chaos: " .. tostring(name), 0) end
+end
 
 -- "magic" value: any field / call returns another magic, so unknown game APIs never crash -----------
 local function magic(name)
@@ -15,13 +32,20 @@ local function magic(name)
             if k == "hash" then return 42 end
             return magic(name .. "." .. tostring(k))
         end,
-        __call = function() return magic(name .. "()") end,
+        __call = function() chaos(name) return magic(name .. "()") end,
         __tostring = function() return "<" .. name .. ">" end,
         __concat = function(a, b) return tostring(a) .. tostring(b) end,
     })
 end
 
 local function obj(fields, name)
+    if CHAOS then
+        for k, f in pairs(fields) do
+            if type(f) == "function" then
+                fields[k] = function(...) chaos((name or "obj") .. "." .. tostring(k)) return f(...) end
+            end
+        end
+    end
     return setmetatable(fields, { __index = function(_, k) return magic((name or "obj") .. "." .. k) end })
 end
 
@@ -109,6 +133,89 @@ local player = obj({
     SetWarningMessage = function() end,
 }, "player")
 
+-- Fake world: spawned entities (Codeware's DynamicEntitySystem) and a few NPCs on the street ---------
+local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0 }
+EAIAttitude = { AIA_Friendly = "AIA_Friendly", AIA_Neutral = "AIA_Neutral", AIA_Hostile = "AIA_Hostile" }
+
+local function fakeEntity(id, kind, record)
+    local e = { att = "AIA_Neutral" }
+    e.handle = obj({
+        GetEntityID = function() return id end,
+        IsNPC = function() return kind == "npc" end,
+        IsVehicle = function() return kind == "vehicle" end,
+        IsPlayer = function() return false end,
+        GetWorldPosition = function() return { x = 12, y = 22, z = 30 } end,
+        GetRecordID = function() return { value = record } end,
+        GetDisplayName = function() return record end,
+        Kill = function() e.dead = true; world.kills = world.kills + 1 end,
+        GetAIControllerComponent = function() return obj({
+            SendCommand = function(_, cmd) assert(cmd ~= nil, "SendCommand needs a command") world.commands = world.commands + 1 end,
+            GetAIRole = function() return nil end, SetAIRole = function() e.companion = true end, OnAttach = function() end,
+        }, "controller") end,
+        GetAttitudeAgent = function() return obj({
+            SetAttitudeGroup = function() end, GetAttitudeGroup = function() return "player" end,
+            SetAttitudeTowards = function(_, _, a) e.att = a end,
+            GetAttitudeTowards = function() return { value = e.att } end,
+        }, "attitude") end,
+        GetVehiclePS = function() return obj({ UnlockAllVehDoors = function() e.unlocked = true end }, "vehPS") end,
+        vehicleComponent = obj({ RepairVehicle = function() e.repaired = true end }, "vc"),
+    }, "entity")
+    return e
+end
+for i = 1, 5 do
+    local id = { hash = 900 + i }
+    world.street[id.hash] = fakeEntity(id, "npc", "Character.street_npc_" .. i)
+    if i <= 2 then world.street[id.hash].att = "AIA_Hostile" end
+end
+
+local des = obj({
+    CreateEntity = function(_, spec)
+        assert(type(spec) == "table" and type(spec.recordID) == "table" and type(spec.recordID.value) == "string", "CreateEntity: bad spec")
+        assert(spec.position ~= nil and spec.orientation ~= nil and type(spec.tags) == "table", "CreateEntity: spec needs position, orientation, tags")
+        world.nextId = world.nextId + 1
+        world.created = world.created + 1
+        local id = { hash = world.nextId }
+        local kind = spec.tags[2] == "NCM_VEH" and "vehicle" or "npc"
+        local e = fakeEntity(id, kind, spec.recordID.value)
+        e.id, e.tags, e.age, e.never = id, spec.tags, 0, spec.recordID.value:find("NeverSpawns", 1, true) ~= nil
+        world.ents[id.hash] = e
+        return id
+    end,
+    DeleteEntity = function(_, id) if world.ents[id.hash] then world.deleted = world.deleted + 1 end world.ents[id.hash] = nil return true end,
+    IsManaged = function(_, id) return world.ents[id.hash] ~= nil end,
+    GetTaggedIDs = function(_, tag)
+        local out = {}
+        for _, e in pairs(world.ents) do
+            for _, t in ipairs(e.tags) do if t == tag then out[#out + 1] = e.id end end
+        end
+        return out
+    end,
+}, "des")
+local function worldCount() local n = 0 for _ in pairs(world.ents) do n = n + 1 end return n end
+
+local N_ITEMS, N_CHARS, N_VEHICLES = 600, 300, 120
+if STRESS then N_ITEMS, N_CHARS, N_VEHICLES = 20000, 6000, 1500 end
+
+local function fakeCharacter(i)
+    local id = "Character.fake_npc_" .. i
+    if i % 9 == 0 then id = "Character.maelstrom_grunt_" .. i end
+    if i % 50 == 0 then id = "Character.Player_Puppet_" .. i end     -- must be filtered out
+    if i % 37 == 0 then id = "" end                                  -- unnamed record
+    return obj({
+        GetID = function() return { value = id } end,
+        DisplayName = function() return i % 4 == 0 and ("npc" .. i) or "" end,
+    }, "charRecord")
+end
+local function fakeVehicle(i)
+    local id = (i % 10 == 0) and ("Vehicle.modded_supercar_" .. i) or ("Vehicle.v_fake_" .. i)
+    return obj({
+        GetID = function() return { value = id } end,
+        DisplayName = function() return "veh" .. i end,
+        Manufacturer = function() return obj({ EnumName = function() return "Quadra" end }) end,
+        Type = function() return obj({ EnumName = function() return ({ "Car", "Bike", "Av" })[(i % 3) + 1] end }) end,
+    }, "vehRecord")
+end
+
 local function fakeRecord(i)
     local types = { "Wea_Rifle", "Clo_Head", "Cyb_Ability", "Con_Edible", "Prt_Scope", "Gen_CraftingMaterial", "Gad_Grenade", "Misc" }
     return obj({
@@ -151,7 +258,38 @@ Game = obj({
     GetLocalizedTextByKey = function(k) return "Item " .. tostring(k) end,
     GetSettingsSystem = function() return fakeSettings end,
     NameToString = function(n) return tostring(n) end,
+    GetDynamicEntitySystem = function() if BARE then error("no such function: GetDynamicEntitySystem") end return des end,
+    FindEntityByID = function(id)
+        local h = type(id) == "table" and rawget(id, "hash") or nil
+        if not h then return nil end
+        if world.street[h] then return world.street[h].handle end
+        local e = world.ents[h]
+        if not e or e.never then return nil end
+        e.age = e.age + 1
+        if e.age < 2 then return nil end        -- takes a moment to appear, like in the game
+        return e.handle
+    end,
+    GetTargetingSystem = function() return obj({
+        GetLookAtObject = function() return world.street[901].handle end,
+        GetTargetParts = function()
+            local parts = {}
+            for _, e in pairs(world.street) do
+                parts[#parts + 1] = { GetComponent = function() return { GetEntity = function() return e.handle end } end }
+            end
+            return true, parts
+        end,
+    }, "targeting") end,
 }, "Game")
+rawset(Game, "TSQ_NPC;", function() return {} end)
+DynamicEntitySpec = { new = function() return {} end }
+AIFollowerRole = { new = function() return {} end }
+CName = { new = function(s) return s end }
+IsDefined = function(x) return x ~= nil end
+NewObject = function(name) return obj({ SetVector4 = function() end, SetWorldPosition = function() end }, name) end
+TimeDilationHelper = obj({
+    SetIndividualTimeDilation = function() world.freezes = world.freezes + 1 end,
+    UnsetIndividualTimeDilation = function() world.unfreezes = world.unfreezes + 1 end,
+}, "TimeDilationHelper")
 
 PlayerDevelopmentSystem = obj({ GetInstance = function() return obj({
     GetDevelopmentData = function() return obj({
@@ -161,15 +299,26 @@ PlayerDevelopmentSystem = obj({ GetInstance = function() return obj({
 }, "pds") end }, "PDS")
 
 TweakDB = obj({
-    GetRecords = function() local t = {} for i = 1, 600 do t[i] = fakeRecord(i) end return t end,
-    GetRecord = function(_, id) if type(id) == "string" and id:find("^Items%.") then return fakeRecord(1) end return id and fakeRecord(1) or nil end,
+    GetRecords = function(_, kind)
+        local t = {}
+        if kind == "gamedataCharacter_Record" then for i = 1, N_CHARS do t[i] = fakeCharacter(i) end
+        elseif kind == "gamedataVehicle_Record" then for i = 1, N_VEHICLES do t[i] = fakeVehicle(i) end
+        else for i = 1, N_ITEMS do t[i] = fakeRecord(i) end end
+        return t
+    end,
+    GetRecord = function(_, id)
+        if type(id) == "string" and id:find("Missing", 1, true) then return nil end
+        return id and fakeRecord(1) or nil
+    end,
 }, "TweakDB")
 
 for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifierType", "gamedataProficiencyType",
                      "gamedataDevelopmentPointType", "telemetryLevelGainReason", "gameGodModeType", "RPGManager",
-                     "ItemID", "TweakDBID", "Vector4", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet" }) do
+                     "ItemID", "Vector4", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet", "TargetTrackingExtension" }) do
     _G[n] = magic(n)
 end
+TweakDBID = { new = function(s) return { value = tostring(s) } end }
+if BARE then setfenv, debug = nil, nil end       -- like a sandbox that strips them
 StatusEffectSystem = obj({ ObjectHasStatusEffectWithTag = function() return false end }, "SES")
 
 -- CET globals ------------------------------------------------------------------------------------------
@@ -179,10 +328,16 @@ function registerHotkey(id, label, fn) hotkeys[id] = { label = label, fn = fn } 
 function registerInput(id, label, fn) hotkeys[id] = { label = label, fn = function() fn(true) end } end
 function Observe(c, m, fn) table.insert(observers, { c, m, fn }) end
 ObserveBefore, ObserveAfter, Override = Observe, Observe, Observe
-function GetDisplayResolution() return 1920, 1080 end
+function GetDisplayResolution() if NARROW then return 1280, 720 end return 1920, 1080 end
 spdlog = {
     info = function(m) table.insert(infos, m) end,
-    error = function(m) if EXPECT_ERRORS then table.insert(EXPECTED, m) else fail("spdlog.error: " .. m) end end,
+    error = function(m)
+        if CHAOS then
+            -- The menu logging an error it caught is the point; the loader reporting one means it escaped.
+            if not tostring(m):find("[NightCityMenu] ", 1, true) then fail("escaped to the loader: " .. tostring(m)) end
+        elseif EXPECT_ERRORS then table.insert(EXPECTED, m)
+        else fail("spdlog.error: " .. m) end
+    end,
 }
 
 -- tiny JSON --------------------------------------------------------------------------------------------
@@ -243,9 +398,19 @@ ImGui = setmetatable({
     BeginGroup = function() push("group") end, EndGroup = function() pop("group") end,
     BeginDisabled = function() push("disabled") end, EndDisabled = function() pop("disabled") end,
     Indent = function() push("indent") end, Unindent = function() pop("indent") end,
-    Button = function(l, ...) checkArgs("Button", l, ...) labelsSeen[tostring(l)] = true return clickAll end,
+    Button = function(l, ...)
+        checkArgs("Button", l, ...) labelsSeen[tostring(l)] = true
+        if (STRESS or CHAOS) and l == "Reload now" then return false end     -- these runs follow one app instance
+        return clickAll
+    end,
     SmallButton = function(l) labelsSeen[tostring(l)] = true return clickAll end,
-    InvisibleButton = function() return clickAll end,
+    -- Sidebar entries are InvisibleButtons named ##nav<page>: "click everything" skips them so each
+    -- page's own controls really get clicked; clickLabel clicks exactly one.
+    InvisibleButton = function(l)
+        l = tostring(l); labelsSeen[l] = true
+        if clickLabel == l then return true end
+        return clickAll and not l:find("##nav", 1, true)
+    end,
     -- Like CET: returns the selected state after the call (flipped by a click), not "pressed".
     -- "Click everything" skips the sidebar (##nav) so each page's own controls really get clicked.
     Selectable = function(l, sel)
@@ -260,13 +425,19 @@ ImGui = setmetatable({
     InputFloat = function(l, v) assert(type(v) == "number", "InputFloat value " .. l) return v, false end,
     InputText = function(l, t) assert(type(t) == "string", "InputText text " .. l) return t, clickAll end,
     InputTextWithHint = function(l, h, t) assert(type(t) == "string", "InputTextWithHint text " .. l) return t, false end,
+    InputTextMultiline = function(l, t, n, w, h) assert(type(t) == "string" and type(n) == "number" and type(w) == "number", "InputTextMultiline args") return t, false end,
     Combo = function(l, i, items, n) assert(type(i) == "number" and type(items) == "table" and n == #items, "Combo " .. l) return i, false end,
     Text = function(t) assert(type(t) == "string", "Text needs a string") end,
     TextColored = function(r, g, b, a, t) assert(type(a) == "number" and type(t) == "string", "TextColored args") end,
     TextWrapped = function(t) assert(type(t) == "string", "TextWrapped needs a string") end,
     SetTooltip = function(t) assert(type(t) == "string", "SetTooltip needs a string") end,
     IsItemHovered = function() return true end,
-    GetContentRegionAvail = function() return 400, 300 end,
+    GetContentRegionAvail = function() if NARROW then return 150, 80 end return 700, 300 end,
+    CalcTextSize = function(t) assert(type(t) == "string", "CalcTextSize needs a string") return #t * 7, 14 end,
+    GetTextLineHeight = function() return 14 end,
+    ImDrawListAddText = function(dl, x, y, col, t) assert(type(x) == "number" and type(y) == "number" and type(t) == "string", "ImDrawListAddText args") end,
+    ImDrawListAddRectFilled = function(dl, x1, y1, x2, y2) assert(type(x1) == "number" and type(y2) == "number", "ImDrawListAddRectFilled args") end,
+    ImDrawListAddRect = function(dl, x1, y1, x2, y2) assert(type(x1) == "number" and type(y2) == "number", "ImDrawListAddRect args") end,
     GetCursorScreenPos = function() return 100, 100 end,
     GetCursorPosX = function() return 10 end,
     GetFrameHeight = function() return 22 end,
@@ -276,6 +447,12 @@ ImGui = setmetatable({
     CollapsingHeader = function() return true end,
     ProgressBar = function(f) assert(type(f) == "number", "ProgressBar fraction") end,
 }, { __index = function(_, k) return function() return false end end })
+if BARE then
+    local missing = { GetWindowDrawList = 1, ImDrawListAddRectFilled = 1, ImDrawListAddRect = 1, ImDrawListAddText = 1, BeginDisabled = 1,
+        EndDisabled = 1, InputTextMultiline = 1, SetNextWindowSizeConstraints = 1, GetTextLineHeight = 1, CalcTextSize = 1, SetScrollHereY = 1 }
+    for k in pairs(missing) do rawset(ImGui, k, nil) end
+    setmetatable(ImGui, { __index = function(_, k) if missing[k] then return nil end return function() return false end end })
+end
 
 ImGuiCol = setmetatable({}, { __index = function(_, k) return k end })
 ImGuiStyleVar = setmetatable({}, { __index = function(_, k) return k end })
@@ -294,7 +471,9 @@ local function checkStacks(when)
         if v ~= 0 then fail(when .. ": ImGui " .. k .. " stack left at " .. v); stacks[k] = 0 end
     end
 end
-local function check(cond, msg) if not cond then fail("CHECK: " .. msg) end end
+local function check(cond, msg) if not cond and not CHAOS then fail("CHECK: " .. msg) end end
+-- Calls made directly by this script (not through a CET event). Under chaos they may fail freely.
+local function direct(fn, ...) if CHAOS then pcall(fn, ...) else fn(...) end end
 local function writeFile(path, text) local f = assert(io.open(path, "w")); f:write(text); f:close() end
 local function readAll(path) local f = assert(io.open(path, "r")); local t = f:read("*a"); f:close(); return t end
 
@@ -321,34 +500,82 @@ end
 guarded("onOverlayOpen", events.onOverlayOpen)
 for i = 1, 10 do frame() end
 
-local pages = { "player", "combat", "progression", "inventory", "vehicles", "world", "teleport", "graphics", "settings" }
+local pages = { "player", "combat", "progression", "inventory", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
-        clickAll = click
-        frame()
-        clickAll = false
-        frame()
+        for tab = 1, (p == "spawner" and 3 or 1) do
+            M("modules/config").data.values.spawnerTab = tab
+            clickAll = click
+            frame()
+            clickAll = false
+            frame()
+        end
     end
 end
+
+local function finish()
+    print(string.format("profile=%s  hot reloads=%d  expected loader errors=%d", PROFILE, Loader.reloads, #EXPECTED))
+    local seen, shown = {}, 0
+    for _, e in ipairs(errors) do
+        if not seen[e] then
+            seen[e] = true; shown = shown + 1
+            if shown <= 25 then print("ERROR  " .. e) end
+        end
+    end
+    print(#errors == 0 and "RESULT: PASS" or ("RESULT: " .. #errors .. " problem(s)"))
+    os.exit(#errors == 0 and 0 or 1)
+end
+
 visitAll(false)
+
+-- Chaos: from here on game calls fail at random. Click through everything for a long time; the
+-- menu has to contain every failure (nothing reaches the loader) and leave ImGui balanced.
+if CHAOS then
+    chaosOn = true
+    local caught, repaired = 0, 0
+    for round = 1, 12 do
+        visitAll(true)
+        if round == 3 then
+            local Features = M("modules/features")
+            for _, f in ipairs(Features.list) do direct(Features.Set, f, true) end
+        end
+        if round == 5 then
+            -- a hot reload in the middle of it
+            caught, repaired = caught + (M("modules/core").errorCount or 0), repaired + M("modules/gui").UnwoundTotal()
+            local before = Loader.app
+            Loader.RequestReload("chaos")
+            for i = 1, 5 do frame() end
+            if Loader.app == before then fail("hot reload did not happen under chaos") end
+        end
+        if round == 6 then for _, h in pairs(hotkeys) do pcall(h.fn) end end
+        if round == 8 then state.playerPresent = false end
+        if round == 9 then state.playerPresent = true end
+        for i = 1, 20 do frame(i % 7 == 0 and 0.3 or 0.016) end
+    end
+    guarded("onOverlayClose", events.onOverlayClose)
+    for i = 1, 20 do frame() end
+    chaosOn = false
+    for i = 1, 20 do frame() end           -- and it recovers once the game behaves again
+    guarded("onOverlayOpen", events.onOverlayOpen)
+    visitAll(false)
+    caught, repaired = caught + (M("modules/core").errorCount or 0), repaired + M("modules/gui").UnwoundTotal()
+    print(string.format("chaos seed %d: %d errors caught by the menu, %d drawing scopes repaired", SEED, caught, repaired))
+    if caught == 0 then fail("chaos produced no errors at all: the test is not doing anything") end
+    finish()
+end
 
 -- Sidebar navigation: clicking a page that is listed BEFORE the current one must switch to it.
 do
     local cfg = M("modules/config").data.settings
     cfg.lastPage = "settings"
     frame()
-    clickLabel = " //  Player##navplayer"; frame(); clickLabel = nil
-    check(labelsSeen[" //  Player##navplayer"], "sidebar shows the Player entry")
+    clickLabel = "##navplayer"; frame(); clickLabel = nil
     check(cfg.lastPage == "player", "clicking Player in the sidebar switches page (got " .. tostring(cfg.lastPage) .. ")")
     frame(); frame()
     check(cfg.lastPage == "player", "page stays on Player on the following frames")
     for _, pg in ipairs(pages) do
-        local found = false
-        for l in pairs(labelsSeen) do
-            if l:find("##nav" .. pg, 1, true) and l:match("^%s*%S+%s+%a") and not l:match("^[^#]*##.*##") then found = true end
-        end
-        check(found, "sidebar label for '" .. pg .. "' is visible (no '##' in the icon)")
+        check(labelsSeen["##nav" .. pg], "sidebar has an entry for '" .. pg .. "'")
     end
 end
 
@@ -359,6 +586,217 @@ for i = 1, 10 do frame() end
 
 local UI = M("modules/ui")
 UI.search = "inf"; frame(); UI.search = ""
+
+-- Spawner, NPC control, Lua console ------------------------------------------------------------------
+do
+    local E = M("modules/entities")
+    local Peds = M("modules/pages/peds")
+    local Console = M("modules/pages/console")
+    local Spawner = M("modules/pages/spawner")
+    local cfg = M("modules/config").data
+    local function run(seconds) for i = 1, math.floor(seconds / 0.05) do frame(0.05) end end
+
+    if BARE then
+        check(E.Available() == false, "without Codeware the spawner reports itself unavailable")
+        check(E.Request("npc", "Character.Judy", "Judy") == false, "spawn request refused without Codeware")
+    else
+        -- start clean (the click-everything pass above spawned things)
+        E.DespawnAll(); run(1)
+        check(#E.list == 0 and worldCount() == 0, "despawn all leaves nothing behind (list " .. #E.list .. ", world " .. worldCount() .. ")")
+
+        cfg.values.spawnLimitNpc, cfg.values.spawnLimitVehicle = 5, 2
+        cfg.values.spawnMode, cfg.values.spawnInvulnerable = 2, false
+        Spawner.Spawn("npc", "Character.Judy", "Judy", 3)
+        check(#E.queue == 3, "three spawns queued")
+        run(3)
+        check(#E.list == 3 and #E.queue == 0, "three NPCs spawned (got " .. #E.list .. ")")
+        local allLive, companions = true, 0
+        for _, e in ipairs(E.list) do
+            if e.state ~= "live" then allLive = false end
+            if world.ents[e.id.hash] and world.ents[e.id.hash].companion then companions = companions + 1 end
+        end
+        check(allLive, "spawned NPCs reach the 'live' state")
+        check(companions == 3, "companion mode applied to every spawn (got " .. companions .. ")")
+        check(cfg.recentSpawns[1] and cfg.recentSpawns[1].record == "Character.Judy", "recent spawns remembered")
+
+        -- limits: far more requests than allowed
+        for i = 1, 400 do E.Request("npc", "Character.fake_" .. i, "spam") end
+        for i = 1, 400 do E.Request("vehicle", "Vehicle.fake_" .. i, "spam") end
+        check(#E.queue <= E.MAX_QUEUE, "queue stays capped (" .. #E.queue .. ")")
+        run(8)
+        local npcsLive, vehsLive = E.Count("npc"), E.Count("vehicle")
+        check(npcsLive == 5, "NPC limit holds under spam (got " .. npcsLive .. ")")
+        check(vehsLive == 2, "vehicle limit holds under spam (got " .. vehsLive .. ")")
+        check(worldCount() == 7, "world holds exactly the tracked entities (got " .. worldCount() .. ")")
+        local unlocked = 0
+        for _, e in pairs(world.ents) do if e.unlocked then unlocked = unlocked + 1 end end
+        check(unlocked == 2, "spawned vehicles are unlocked")
+
+        -- a record that never appears is cleaned up again
+        E.DespawnAll("npc"); run(0.5)
+        local failedBefore = E.stats.failed
+        E.Request("npc", "Character.NeverSpawns", "ghost")
+        run(1)
+        check(E.Count("npc") == 1, "pending spawn is tracked while it loads")
+        run(9)
+        check(E.Count("npc") == 0 and E.stats.failed == failedBefore + 1, "spawn that never appears is removed after the timeout")
+        check(worldCount() == 2, "...and deleted from the world (got " .. worldCount() .. ")")
+
+        -- low frame rate holds the queue
+        for i = 1, 40 do frame(0.2) end
+        E.Request("npc", "Character.Judy", "Judy")
+        for i = 1, 10 do frame(0.2) end
+        check(#E.queue == 1 and E.holding ~= nil, "queue waits while the frame rate is very low")
+        run(3)
+        check(#E.queue == 0 and E.Count("npc") == 1, "...and continues when it recovers")
+
+        -- an entity deleted behind our back is forgotten
+        local victim = E.list[#E.list]
+        world.ents[victim.id.hash] = nil
+        run(1)
+        check(E.EntryFor({ GetEntityID = function() return victim.id end }) == nil, "entity removed by the game is dropped from the list")
+
+        -- NPC control
+        check(Peds.LockLookedAt() == true and Peds.target ~= nil, "lock the NPC under the crosshair")
+        local street = world.street[901]
+        Peds.KillTarget(); run(0.2)
+        check(street.dead == true, "kill reaches the locked NPC")
+        local c0 = world.commands
+        Peds.Do("test", E.BringToPlayer, "npc"); Peds.Do("test", E.FollowPlayer, "npc")
+        Peds.Do("test", function(n) return E.MoveToPlayer(n, "Sprint") end, "npc"); Peds.Do("test", function(n) return E.HoldPosition(n, 5) end, "npc")
+        run(0.2)
+        check(world.commands == c0 + 4, "four NPC commands were sent (got " .. (world.commands - c0) .. ")")
+        Peds.ToggleFreezeTarget(); run(0.2)
+        check(world.freezes >= 1 and E.IsFrozen(street.handle), "freeze applied and remembered")
+        Peds.ToggleFreezeTarget(); run(0.2)
+        check(not E.IsFrozen(street.handle), "second toggle unfreezes")
+        Peds.Do("test", function(n) return E.SetAttitude(n, "friendly") end, "npc"); run(0.2)
+        check(street.att == "AIA_Friendly", "attitude set to friendly")
+        cfg.values.pedRadius = 20
+        for h, e in pairs(world.street) do e.att = (h == 902) and "AIA_Hostile" or "AIA_Friendly" end
+        local k0 = world.kills
+        Peds.DoNearby("Killed", E.Kill, function(n) return n:GetAttitudeAgent():GetAttitudeTowards().value == "AIA_Hostile" end); run(0.2)
+        check(world.kills == k0 + 1, "'kill hostiles' only touches hostile NPCs (killed " .. (world.kills - k0) .. ")")
+        Peds.Lock({ hash = 123456 }, "nobody"); Peds.KillTarget(); run(0.2)
+        check(world.kills == k0 + 1, "acting on a target that no longer exists does nothing")
+        Peds.Unlock()
+
+        -- vehicle you are sitting in cannot be despawned
+        local veh
+        for _, e in ipairs(E.list) do if e.kind == "vehicle" then veh = e break end end
+        check(veh ~= nil, "a spawned vehicle exists for the mounted-vehicle test")
+        if veh then
+            local real = rawget(player, "GetMountedVehicle")
+            rawset(player, "GetMountedVehicle", function() return obj({ GetEntityID = function() return veh.id end }, "myveh") end)
+            check(E.Despawn(veh, true) == false, "the vehicle the player sits in is not despawned")
+            rawset(player, "GetMountedVehicle", real)
+        end
+    end
+
+    -- Lua console
+    Console.output = {}
+    check(Console.Execute("1 + 1") == true, "console: expression runs")
+    check(Console.output[#Console.output].text == "2", "console: result shown (got " .. tostring(Console.output[#Console.output].text) .. ")")
+    check(Console.Execute("local x = 5\nreturn x * 2, 'ok'") == true and Console.output[#Console.output].text == "10, ok", "console: statements and several results")
+    check(Console.Execute("this is not lua") == false and Console.output[#Console.output].kind == "error", "console: syntax error is reported, not thrown")
+    check(Console.Execute("error('boom')") == false and Console.output[#Console.output].text:find("boom", 1, true) ~= nil, "console: runtime error is reported")
+    local printed = print
+    check(Console.Execute("print('hello', 42)") == true, "console: print works")
+    check(print == printed, "console: the real print is put back")
+    local found = false
+    for _, l in ipairs(Console.output) do if l.kind == "print" and l.text:find("hello", 1, true) then found = true end end
+    check(found, "console: print output is captured")
+    check(Console.Execute("return player() ~= nil") == true and Console.output[#Console.output].text == "true", "console: player() shortcut")
+    check(Console.Execute("return someUndefinedGlobal") == true, "console: unknown globals are nil, not an error")
+    check(Console.Execute("   ") == false, "console: empty code is ignored")
+    if Console.HasGuard() then
+        local t0 = os.clock()
+        check(Console.Execute("while true do end") == false, "console: endless loop is stopped")
+        check(Console.output[#Console.output].text:find("too long", 1, true) ~= nil, "console: says why it stopped")
+        print(string.format("endless-loop guard stopped the script after %.2f s", os.clock() - t0))
+        check(Console.Execute("return 7") == true and Console.output[#Console.output].text == "7", "console: works again after the guard fired")
+    else
+        check(BARE, "the runaway-script guard is only missing in the bare profile")
+    end
+    for i = 1, 500 do Console.Execute("print(" .. i .. ")") end
+    check(#Console.output <= 300, "console output is capped (" .. #Console.output .. " lines)")
+    Console.code = "return 3"; Console.Run(); run(0.2)
+    check(Console.history[1] == "return 3", "console: history kept")
+
+    -- A page that throws half way through drawing must not leave ImGui open.
+    local UI, Gui = M("modules/ui"), M("modules/gui")
+    local before = Gui.UnwoundTotal()
+    EXPECT_ERRORS = true
+    local ok = UI.Guard("test page", function()
+        Gui.BeginChild("##x", 0, 0, true); Gui.PushID(1); Gui.PushStyleColor(ImGuiCol.Text, 1, 1, 1, 1)
+        if Gui.BeginTable("##t", 2) then error("page exploded") end
+    end)
+    EXPECT_ERRORS = false
+    check(ok == false, "guard reports the failure")
+    check(Gui.UnwoundTotal() == before + 4, "guard closed the four scopes the failing page left open (closed " .. (Gui.UnwoundTotal() - before) .. ")")
+    checkStacks("after a failing page")
+    cfg.settings.lastPage = "player"
+    frame(); frame()
+end
+
+-- Stress: big databases, lots of frames, everything clicked, memory and time measured ------------------
+if STRESS then
+    local E = M("modules/entities")
+    local cfg = M("modules/config").data
+    local Catalog = M("modules/catalog")
+    cfg.values.spawnLimitNpc, cfg.values.spawnLimitVehicle = 40, 15
+    for _, c in ipairs(Catalog.all) do c:Start() end
+    M("modules/pages/inventory").StartBuild()
+    local worst, total, n = 0, 0, 0
+    local function timed(dt)
+        local t0 = os.clock()
+        frame(dt)
+        local ms = (os.clock() - t0) * 1000
+        total, n = total + ms, n + 1
+        if ms > worst then worst = ms end
+    end
+    local building = 0
+    local busy
+    repeat
+        timed(0.016); building = building + 1
+        busy = false
+        for _, c in ipairs(Catalog.all) do if c.state == "building" then busy = true end end
+    until not busy or building > 20000
+    for _, c in ipairs(Catalog.all) do
+        check(c.state == "ready", c.def.name .. " catalogue finished")
+        print(string.format("catalogue %-10s %6d entries (%d skipped)", c.def.name, #c.items, c.skipped))
+    end
+    print(string.format("catalogues built over %d frames, worst frame %.1f ms", building, worst))
+    check(worst < 60, "building big catalogues never stalls a frame (worst " .. string.format("%.1f", worst) .. " ms)")
+
+    worst, total, n = 0, 0, 0
+    for round = 1, 60 do
+        for _, p in ipairs(pages) do
+            cfg.settings.lastPage = p
+            cfg.values.spawnerTab = (round % 3) + 1
+            clickAll = (round % 2 == 0); timed(0.016); clickAll = false; timed(0.016)
+        end
+        for i = 1, 30 do E.Request("npc", "Character.fake_npc_" .. i, "spam"); E.Request("vehicle", "Vehicle.v_fake_" .. i, "spam") end
+    end
+    print(string.format("%d frames clicking everything: average %.2f ms, worst %.1f ms", n, total / n, worst))
+    check(E.Count("npc") <= 40 and E.Count("vehicle") <= 15, "hard spawn caps hold under stress")
+    check(worldCount() == #E.list, "no untracked entities left in the world (" .. worldCount() .. " vs " .. #E.list .. ")")
+    check(total / n < 8, "average frame cost of the menu stays small (" .. string.format("%.2f", total / n) .. " ms)")
+
+    -- memory: a long idle stretch on the heaviest page must not grow
+    cfg.settings.lastPage = "spawner"; cfg.values.spawnerTab = 1
+    for i = 1, 300 do frame(0.016) end
+    collectgarbage(); collectgarbage()
+    local m0 = collectgarbage("count")
+    for i = 1, 3000 do frame(0.016) end
+    collectgarbage(); collectgarbage()
+    local m1 = collectgarbage("count")
+    print(string.format("memory after 3000 idle frames: %.0f KB -> %.0f KB", m0, m1))
+    check(m1 - m0 < 512, "no memory growth while idle (" .. string.format("%.0f", m1 - m0) .. " KB)")
+    E.DespawnAll(); for i = 1, 30 do frame(0.016) end
+    check(worldCount() == 0, "everything despawned at the end")
+    finish()
+end
 
 local Features = M("modules/features")
 for _, f in ipairs(Features.list) do Features.Set(f, true) end
@@ -428,6 +866,17 @@ end
 Features = M("modules/features")
 Features.Set("godmode", true); Features.Set("slowmo", true)
 for i = 1, 3 do frame() end
+local adopt = 0
+if not BARE then
+    local E = M("modules/entities")
+    E.DespawnAll(); for i = 1, 10 do frame(0.05) end
+    E.Request("npc", "Character.Judy", "Judy", {}, 2); E.Request("vehicle", "Vehicle.v_fake_1", "car")
+    check(E.Request("npc", "Character.Judy", "Judy", 5) == true, "a wrong options argument is tolerated")
+    E.queue[#E.queue] = nil
+    for i = 1, 60 do frame(0.05) end
+    adopt = #E.list
+    check(adopt == 3, "three entities alive before the hot reload (got " .. adopt .. ")")
+end
 local reloadsBefore = Loader.reloads
 local oldApp = Loader.app
 writeFile("app/build.json", '{"build":2,"time":"test","notes":"hot reload test"}')
@@ -438,6 +887,10 @@ check(#observers == observerCount, "no duplicate CET hooks after reload (" .. #o
 check(not oldApp.modules["modules/features"].byId.godmode.enabled, "old build's features were unloaded")
 check(M("modules/features").byId.godmode.enabled, "godmode restored in new build")
 check(M("modules/features").byId.slowmo.enabled, "slowmo restored in new build")
+if not BARE then
+    check(#M("modules/entities").list == adopt, "new build picked the spawned entities up again (" .. #M("modules/entities").list .. " of " .. adopt .. ")")
+    check(worldCount() == adopt, "hot reload neither lost nor duplicated entities")
+end
 visitAll(false)
 
 -- Hot reload: broken build must keep the old one running ------------------------------------------------
@@ -475,10 +928,8 @@ guarded("config reload", function()
     assert(type(data.settings) == "table" and type(data.locations) == "table", "config shape")
 end)
 
-print(string.format("hot reloads=%d  expected loader errors=%d", Loader.reloads, #EXPECTED))
-local seen = {}
-for _, e in ipairs(errors) do
-    if not seen[e] then seen[e] = true; print("ERROR  " .. e) end
+do
+    local E = M("modules/entities")
+    check(#E.queue == 0, "spawn queue is empty at the end")
 end
-print(#errors == 0 and "RESULT: PASS" or ("RESULT: " .. #errors .. " problem(s)"))
-os.exit(#errors == 0 and 0 or 1)
+finish()

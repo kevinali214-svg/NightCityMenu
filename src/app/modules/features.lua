@@ -162,7 +162,7 @@ function Features.RegisterHotkeys()
     for _, f in ipairs(Features.list) do
         if f.hotkey ~= false then
             registerHotkey("ncm_toggle_" .. f.id, "Toggle: " .. f.name, function()
-                Features.Toggle(f)
+                Core.TryQuiet("hotkey " .. f.id, Features.Toggle, f)
             end)
         end
     end

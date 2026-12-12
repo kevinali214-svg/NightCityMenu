@@ -2,6 +2,7 @@
 -- FPS counter overlay, live editing of the game's graphics settings, a tuned preset with undo,
 -- and a benchmark recorder for comparing settings.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Features = require("modules/features")
@@ -583,7 +584,7 @@ local function DrawPresets(now)
     local hasUndo = Config.data.values.graphicsUndo ~= nil
     W.BeginDisabled(not hasUndo)
     if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Core.Defer("Undo graphics", Graphics.Undo) end
-    W.EndDisabled(not hasUndo)
+    W.EndDisabled()
     W.Tooltip("Your settings from before the first preset were saved and can be restored exactly.")
 end
 
@@ -624,8 +625,9 @@ local function DrawBenchmark()
 
     local list = Config.data.values.benchmarks or {}
     if #list > 0 and ImGui.BeginTable and ImGui.BeginTable("##bench", 5, ImGuiTableFlags.RowBg + ImGuiTableFlags.BordersInnerH) then
-        ImGui.TableSetupColumn("Run"); ImGui.TableSetupColumn("Avg FPS"); ImGui.TableSetupColumn("1% low")
-        ImGui.TableSetupColumn("Settings"); ImGui.TableSetupColumn("Time")
+        local stretch = ImGuiTableColumnFlags.WidthStretch or 0
+        ImGui.TableSetupColumn("Run", stretch, 1.4); ImGui.TableSetupColumn("Avg FPS", stretch, 0.9); ImGui.TableSetupColumn("1% low", stretch, 0.9)
+        ImGui.TableSetupColumn("Settings", stretch, 4); ImGui.TableSetupColumn("Time", stretch, 0.8)
         ImGui.TableHeadersRow()
         for i = #list, 1, -1 do
             local r = list[i]

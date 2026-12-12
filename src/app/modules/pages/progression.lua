@@ -1,5 +1,6 @@
 -- Night City Menu :: Progression page (level, street cred, points, skills, money)
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local W = require("modules/widgets")

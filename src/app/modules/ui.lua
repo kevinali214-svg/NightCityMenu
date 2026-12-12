@@ -1,6 +1,7 @@
 -- Night City Menu :: UI
--- Main window (header, sidebar, global search, pages), HUD and toasts.
+-- Main window (sidebar, top bar with global search, card-based pages), HUD and toasts.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Features = require("modules/features")
@@ -15,20 +16,37 @@ local Vehicles = require("modules/pages/vehicles")
 local World = require("modules/pages/world")
 local Teleport = require("modules/pages/teleport")
 local Graphics = require("modules/pages/graphics")
+local Spawner = require("modules/pages/spawner")
+local Peds = require("modules/pages/peds")
+local Console = require("modules/pages/console")
+local E = require("modules/entities")
 
 local UI = { search = "" }
 
 local PAGES = {
-    { id = "player",      icon = "//", title = "Player",      blurb = "Survival, cyberware and police.",            actions = Player.DrawActions },
-    { id = "combat",      icon = ">>", title = "Combat",      blurb = "Weapon behaviour and damage.",               actions = Combat.DrawActions },
-    { id = "progression", icon = "++", title = "Progression", blurb = "Level, street cred, points, skills, eddies.", custom = Progression.Draw },
-    { id = "inventory",   icon = "[]", title = "Inventory",   blurb = "Spawn any item in the game.",                custom = Inventory.Draw },
-    { id = "vehicles",    icon = "=>", title = "Vehicles",    blurb = "Repair, protect and unlock vehicles.",       actions = Vehicles.Draw, actionsFirst = true },
-    { id = "world",       icon = "**", title = "World",       blurb = "Time of day, slow motion and weather.",      actions = World.DrawActions, actionsFirst = true },
-    { id = "teleport",    icon = "<>", title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
-    -- Never use "##" as an icon: ImGui hides everything after it in a label.
-    { id = "graphics",    icon = "^^",title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
-    { id = "settings",    icon = "::", title = "Settings",    blurb = "Look & feel, HUD, hotkeys, diagnostics." },
+    { id = "player",      title = "Player",      blurb = "Survival, cyberware and police.",            actions = Player.DrawActions },
+    { id = "combat",      title = "Combat",      blurb = "Weapon behaviour and damage.",               actions = Combat.DrawActions },
+    { id = "progression", title = "Progression", blurb = "Level, street cred, points, skills, eddies.", custom = Progression.Draw },
+    { id = "inventory",   title = "Inventory",   blurb = "Spawn any item in the game.",                custom = Inventory.Draw },
+    { id = "vehicles",    title = "Vehicles",    blurb = "Repair, protect and unlock vehicles.",       actions = Vehicles.Draw, actionsFirst = true },
+    { id = "world",       title = "World",       blurb = "Time of day, slow motion and weather.",      actions = World.DrawActions, actionsFirst = true },
+    { id = "teleport",    title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
+    { id = "spawner",     title = "Spawner",     blurb = "NPCs and vehicles, including ones added by mods.", custom = Spawner.Draw },
+    { id = "peds",        title = "NPC Control", blurb = "Command, befriend, freeze or remove NPCs.",   custom = Peds.Draw },
+    { id = "console",     title = "Lua Console", blurb = "Run your own Lua against the game.",          custom = Console.Draw },
+    { id = "graphics",    title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
+    { id = "settings",    title = "Settings",    blurb = "Look & feel, HUD, hotkeys, diagnostics." },
+}
+
+local PAGE_BY_ID = {}
+for _, page in ipairs(PAGES) do PAGE_BY_ID[page.id] = page end
+
+-- Sidebar navigation, grouped.
+local NAV = {
+    { title = "Character", pages = { "player", "combat", "progression" } },
+    { title = "World",     pages = { "inventory", "vehicles", "world", "teleport" } },
+    { title = "Spawning",  pages = { "spawner", "peds" } },
+    { title = "System",    pages = { "graphics", "console", "settings" } },
 }
 
 local KIND_COLORS = {
@@ -40,40 +58,78 @@ local KIND_COLORS = {
 
 -- Feature rows -------------------------------------------------------------------------------------------
 
+---Draws something that may fail. An error is logged once, anything the code left open in ImGui is
+---closed, and the rest of the menu carries on. Returns true when it drew without an error.
+function UI.Guard(label, fn, ...)
+    local layoutBefore = W.LayoutState()
+    local ok, err = ImGui.Protect(fn, ...)
+    if not ok then
+        W.RestoreLayout(layoutBefore)
+        Core.LogOnce(label .. ": " .. tostring(err))
+        UI.lastError = { label = label, text = tostring(err), time = Core.time }
+    end
+    return ok
+end
+
+---One toggle: name on the left, switch on the right. The description is a tooltip in compact mode.
 local function DrawFeature(f, showPage)
+    local p = Theme.current
     ImGui.PushID(f.id)
-    local v, pressed = W.Switch(f.id, f.enabled)
-    if pressed then Features.Set(f, v) end
-    ImGui.SameLine()
-    ImGui.BeginGroup()
-    if f.enabled then Theme.Text(Theme.current.accent, f.name) else ImGui.Text(f.name) end
+    ImGui.AlignTextToFramePadding()
+    Theme.Text(f.enabled and p.accent or p.text, f.name)
+    if f.desc and f.desc ~= "" then W.Tooltip(f.desc) end
     if showPage then
         ImGui.SameLine()
-        W.Dim("· " .. f.page)
+        W.Dim(f.page)
     end
-    W.Wrapped(f.desc or "")
-    ImGui.EndGroup()
+    ImGui.SameLine()
+    local sw = W.SwitchSize()
+    local avail = ImGui.GetContentRegionAvail()
+    if avail > sw then ImGui.SetCursorPosX(ImGui.GetCursorPosX() + avail - sw) end
+    local v, pressed = W.Switch(f.id, f.enabled)
+    if pressed then Features.Set(f, v) end
+    if not Config.data.settings.compactRows and f.desc and f.desc ~= "" then W.Wrapped(f.desc) end
     if f.draw and f.enabled then
-        ImGui.Indent(48)
-        Core.TryQuiet(f.name .. " controls", f.draw)
-        ImGui.Unindent(48)
+        ImGui.Indent(14)
+        UI.Guard(f.name .. " controls", f.draw)
+        ImGui.Unindent(14)
     end
-    ImGui.Spacing()
     ImGui.PopID()
 end
 
+local function DrawGroupCard(page, group)
+    W.BeginCard(group)
+    for _, f in ipairs(page.groups[group]) do DrawFeature(f) end
+end
+
+---A page's toggle groups as cards: two balanced columns when there is room, one otherwise.
 local function DrawFeatureGroups(pageId)
     local page = Features.pages[pageId]
     if not page then return end
-    for _, group in ipairs(page.groupOrder) do
-        W.Section(group)
-        for _, f in ipairs(page.groups[group]) do DrawFeature(f) end
+    local avail = ImGui.GetContentRegionAvail()
+    if avail < 560 or #page.groupOrder < 2 then
+        -- The last card stays open: a page's own controls that follow (before its first section)
+        -- belong with these toggles.
+        for _, group in ipairs(page.groupOrder) do DrawGroupCard(page, group) end
+        return
     end
+
+    local left, right, lh, rh = {}, {}, 0, 0
+    for _, group in ipairs(page.groupOrder) do
+        local rows = #page.groups[group] + 1.5
+        if lh <= rh then table.insert(left, group); lh = lh + rows
+        else table.insert(right, group); rh = rh + rows end
+    end
+    W.BeginGrid(pageId)
+    for _, group in ipairs(left) do DrawGroupCard(page, group) end
+    W.GridNext()
+    for _, group in ipairs(right) do DrawGroupCard(page, group) end
+    W.EndGrid()
 end
 
 local function DrawSearchResults()
     local q = string.lower(UI.search)
-    W.Section("Search", "\"" .. UI.search .. "\"")
+    W.BeginCard("Results", "\"" .. UI.search .. "\"")
     local n = 0
     for _, f in ipairs(Features.list) do
         if Core.Contains(f.name, q) or Core.Contains(f.desc, q) or Core.Contains(f.group, q) then
@@ -82,6 +138,7 @@ local function DrawSearchResults()
         end
     end
     if n == 0 then W.Dim("No toggles match. Try another word, or browse the pages on the left.") end
+    W.EndCard()
 end
 
 -- Settings page --------------------------------------------------------------------------------------------
@@ -97,13 +154,14 @@ local function DrawSettings()
     ImGui.SetNextItemWidth(200)
     local scale, used = ImGui.SliderFloat("Text size", s.fontScale, 0.8, 1.5, "%.2f")
     if used then s.fontScale = scale; Config.Touch() end
-
-    W.Section("Notifications & HUD")
     local function check(label, key, help)
         local v, p = ImGui.Checkbox(label, s[key])
         if p then s[key] = v; Config.Touch() end
         if help then W.Help(help) end
     end
+    check("Compact rows", "compactRows", "One line per toggle; hover a name for its description. Turn off to show descriptions under each toggle.")
+
+    W.Section("Notifications & HUD")
     check("Toasts", "toasts", "Small pop-ups in the corner when something happens.")
     check("Game HUD messages", "hudWarnings", "Also show messages with the game's own on-screen warning text.")
     check("Active-features HUD", "hud", "Lists active toggles on screen while the CET overlay is closed.")
@@ -132,6 +190,8 @@ local function DrawSettings()
     W.KeyValue("Save loaded", Core.InGame() and "yes" or "no")
     W.KeyValue("Active toggles", Features.CountActive())
     W.KeyValue("Saved locations", #Config.data.locations)
+    W.KeyValue("Spawned entities", #E.list)
+    W.KeyValue("Errors caught", string.format("%d (%d drawing scopes repaired)", Core.errorCount or 0, ImGui.UnwoundTotal()))
     ImGui.BeginChild("##log", 0, 180, true)
     for i = #Core.log, 1, -1 do
         local e = Core.log[i]
@@ -160,116 +220,207 @@ local function DrawSettings()
 end
 
 -- Main window ---------------------------------------------------------------------------------------------
+-- Layout: a floating sidebar (brand, grouped navigation, quick actions, status) and a content area
+-- with a top bar (page title, search) above the page's cards.
+
+local SIDEBAR_WIDTH = 212
 
 local function CurrentPage()
-    local id = Config.data.settings.lastPage
-    for _, p in ipairs(PAGES) do if p.id == id then return p end end
-    return PAGES[1]
+    return PAGE_BY_ID[Config.data.settings.lastPage] or PAGES[1]
 end
 
-local function DrawHeader()
+---One sidebar entry. Returns true when clicked.
+local function NavItem(page, selected)
     local p = Theme.current
-    local c = Core.cache
-    Theme.Text(p.accent, "NIGHT CITY MENU")
-    ImGui.SameLine()
-    W.Dim("v" .. Core.version)
+    local x, y = ImGui.GetCursorScreenPos()
+    local w = ImGui.GetContentRegionAvail()
+    local h = ImGui.GetFrameHeight() + 2
+    local pressed = ImGui.InvisibleButton("##nav" .. page.id, w, h)
+    local hovered = ImGui.IsItemHovered()
+    local lh = W.LineHeight()
+    local dl = W.hasDrawList and ImGui.GetWindowDrawList() or nil
 
-    ImGui.SameLine()
-    local avail = ImGui.GetContentRegionAvail()
-    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + math.max(0, avail - 300))
-    ImGui.SetNextItemWidth(300)
-    local q, changed = ImGui.InputTextWithHint("##globalsearch", "Search all toggles...", UI.search, 64)
-    if changed then UI.search = q end
-
-    if Core.InGame() and c.valid then
-        W.Chip("LVL " .. (c.level or 0))
-        ImGui.SameLine()
-        W.Chip("SC " .. (c.streetCred or 0), p.accent2)
-        ImGui.SameLine()
-        W.Chip(Core.FormatMoney(c.money) .. " €$")
-        ImGui.SameLine()
-        W.Chip(string.format("%02d:%02d", c.hour or 0, c.minute or 0), p.accent2)
-        if (c.heat or 0) > 0 then
-            ImGui.SameLine()
-            W.Chip(string.rep("*", c.heat) .. " WANTED", p.danger)
+    if dl then
+        if selected then
+            W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.accent, 0.16), 6)
+            W.RectFilled(dl, x, y + 6, x + 3, y + h - 6, Theme.U32(p.accent), 1.5)
+        elseif hovered then
+            W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.raised), 6)
         end
-        ImGui.SameLine()
-        local n = Features.CountActive()
-        W.Chip(n .. " active", n > 0 and p.accent or p.dim)
-    else
-        W.Chip("NO SAVE LOADED", p.danger)
-        ImGui.SameLine()
-        W.Dim("Load a save to use most features.")
     end
+    W.TextAt(x + 16, y + (h - lh) / 2, (selected or hovered) and p.text or p.dim, page.title)
+
+    local active = Features.CountActive(page.id)
+    if page.id == "spawner" then active = active + #E.list end     -- spawned NPCs and vehicles
+    if active > 0 then
+        local label = tostring(active)
+        local tw = W.TextWidth(label)
+        local x2 = x + w - 8
+        local x1 = x2 - tw - 12
+        if dl then
+            W.RectFilled(dl, x1, y + (h - lh) / 2 - 2, x2, y + (h + lh) / 2 + 2, Theme.U32(p.accent, 0.20), (lh + 4) / 2)
+        end
+        W.TextAt(x1 + 6, y + (h - lh) / 2, p.accent, label)
+    end
+    return pressed
 end
 
 local function DrawSidebar()
     local p = Theme.current
+    local c = Core.cache
+
+    -- Brand (font scale here is relative to the main window's)
+    ImGui.SetWindowFontScale(1.3)
+    Theme.Text(p.accent, "NIGHT CITY")
+    ImGui.SetWindowFontScale(1)
+    W.Dim("menu  v" .. Core.version)
+    ImGui.Dummy(0, 4)
+
+    -- Navigation
     local current = CurrentPage()
-    for _, page in ipairs(PAGES) do
-        local active = Features.CountActive(page.id)
-        local label = string.format(" %s  %s", page.icon, page.title)
-        local selected = page == current and UI.search == ""
-        if selected then ImGui.PushStyleColor(ImGuiCol.Text, p.accent[1], p.accent[2], p.accent[3], 1) end
-        -- CET's Selectable returns the new *selected* state, not "was clicked": the current page
-        -- returns true every frame. A click is the frame where the state flips.
-        local state = ImGui.Selectable(label .. "##nav" .. page.id, selected, 0, 0, 26)
-        if state ~= selected and (page ~= current or UI.search ~= "") then
-            Config.data.settings.lastPage = page.id
-            UI.search = ""
-            Config.Touch()
-        end
-        if selected then ImGui.PopStyleColor(1) end
-        if active > 0 then
-            ImGui.SameLine(130)
-            Theme.Text(p.accent, tostring(active))
+    ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 8, 2)
+    for _, group in ipairs(NAV) do
+        ImGui.Dummy(0, 3)
+        W.Dim(string.upper(group.title))
+        for _, id in ipairs(group.pages) do
+            local page = PAGE_BY_ID[id]
+            local selected = page == current and UI.search == ""
+            if NavItem(page, selected) and not selected then
+                Config.data.settings.lastPage = id
+                UI.search = ""
+                Config.Touch()
+            end
         end
     end
+    ImGui.PopStyleVar(1)
 
-    ImGui.Spacing()
-    ImGui.Separator()
-    ImGui.Spacing()
-    W.Dim("Quick")
-    local bw = ImGui.GetContentRegionAvail()
+    -- Quick actions and status sit at the bottom of the sidebar.
+    -- In a short window the quick buttons go first, then the status lines, so the navigation never scrolls
+    -- because of them.
+    local fh, lh, sp = ImGui.GetFrameHeight(), W.LineHeight(), Theme.spacingY
+    local statusH = (lh + sp) * 3
+    local quickH = (lh + sp) + (fh + sp) * 2 + 6
+    local _, availH = ImGui.GetContentRegionAvail()
+    local showQuick = availH >= quickH + statusH + sp
+    if not showQuick and availH < statusH + sp then return end
+    local blockH = statusH + (showQuick and quickH or 0)
+    if availH > blockH + sp then ImGui.Dummy(0, availH - blockH - sp) end
+
+    if showQuick then
+    W.Dim("QUICK")
+    local bw = (ImGui.GetContentRegionAvail() - 8) / 2
     if W.Button("Heal", bw) then Player.Heal() end
-    if W.Button("Clear wanted", bw) then Player.SetWanted(0) end
-    if W.Button("Teleport back", bw) then Teleport.Back() end
-    if W.Danger("Panic: all off", bw) then Features.DisableAll() end
+    ImGui.SameLine()
+    if W.Button("No heat", bw) then Player.SetWanted(0) end
+    W.Tooltip("Clear the wanted level.")
+    if W.Button("TP back", bw) then Teleport.Back() end
+    W.Tooltip("Teleport back to where you were before the last teleport.")
+    ImGui.SameLine()
+    if W.Danger("Panic", bw) then Features.DisableAll() end
+    W.Tooltip("Turn every feature off.")
+    ImGui.Dummy(0, 2)
+    end
+
+    if Core.InGame() and c.valid then
+        Theme.Text(p.text, string.format("LVL %d   SC %d", c.level or 0, c.streetCred or 0))
+        Theme.Text(p.accent, Core.FormatMoney(c.money) .. " eddies")
+        local n = Features.CountActive()
+        local status = string.format("%02d:%02d   %d active", c.hour or 0, c.minute or 0, n)
+        if (c.heat or 0) > 0 then
+            Theme.Text(p.danger, status .. "   " .. string.rep("*", c.heat))
+        else
+            W.Dim(status)
+        end
+    else
+        Theme.Text(p.danger, "No save loaded")
+        W.Wrapped("Load a save to use most features.")
+    end
+end
+
+---Page title and blurb on the left, global search on the right.
+local function DrawTopBar()
+    local p = Theme.current
+    local page = CurrentPage()
+    local searching = UI.search ~= ""
+    local searchW = 260
+
+    ImGui.SetWindowFontScale(1.35)
+    Theme.Text(p.text, searching and "Search" or page.title)
+    ImGui.SetWindowFontScale(1)
+
+    local blurb = searching and "across every page" or page.blurb
+    ImGui.SameLine()
+    local avail = ImGui.GetContentRegionAvail()
+    if avail > W.TextWidth(blurb) + searchW + 24 then
+        ImGui.AlignTextToFramePadding()
+        W.Dim(blurb)
+        ImGui.SameLine()
+        avail = ImGui.GetContentRegionAvail()
+    end
+    if avail > searchW then ImGui.SetCursorPosX(ImGui.GetCursorPosX() + avail - searchW) end
+    ImGui.SetNextItemWidth(math.max(120, math.min(searchW, avail)))
+    local q, changed = ImGui.InputTextWithHint("##globalsearch", "Search all toggles...", UI.search, 64)
+    if changed then UI.search = q end
+    ImGui.Dummy(0, 2)
 end
 
 local function DrawContent()
     if UI.search ~= "" then DrawSearchResults() return end
     local page = CurrentPage()
-    Theme.Text(Theme.current.text, string.upper(page.title))
-    ImGui.SameLine()
-    W.Dim("— " .. page.blurb)
-
     if page.id == "settings" then DrawSettings() return end
     if page.custom then page.custom(Core.time) end
     if page.actions and page.actionsFirst then page.actions(Core.time) end
+    W.EndCard()
     DrawFeatureGroups(page.id)
     if page.actions and not page.actionsFirst then page.actions(Core.time) end
 end
 
-function UI.DrawMain()
-    ImGui.SetNextWindowSize(900, 620, ImGuiCond.FirstUseEver)
-    if ImGui.SetNextWindowSizeConstraints then ImGui.SetNextWindowSizeConstraints(700, 420, 2400, 1600) end
-    Theme.Push()
-    local visible = ImGui.Begin("Night City Menu##ncm", ImGuiWindowFlags.NoCollapse)
-    if visible then
-        ImGui.SetWindowFontScale(Config.data.settings.fontScale)
-        Core.TryQuiet("header", DrawHeader)
-        ImGui.Spacing()
+---The page area. If a page fails, the reader is told instead of being left with half a page.
+local function DrawPage()
+    W.BeginFrame(UI.search ~= "" and "search" or CurrentPage().id)
+    UI.Guard("top bar", DrawTopBar)
+    local ok = UI.Guard("page " .. CurrentPage().id, function()
+        DrawContent()
+        W.ResetLayout()
+    end)
+    if not ok and UI.lastError then
+        local p = Theme.current
+        Theme.Text(p.danger, "This page hit an error and was stopped. The rest of the menu still works.")
+        W.Wrapped(UI.lastError.text)
+        W.Dim("It is in the log under Settings > Diagnostics.")
+    end
+end
 
+local MAIN_FLAGS = nil
+
+function UI.DrawMain()
+    if not MAIN_FLAGS then
+        local f = ImGuiWindowFlags
+        MAIN_FLAGS = f.NoCollapse + f.NoTitleBar + f.NoScrollbar + f.NoScrollWithMouse
+    end
+    local s = Config.data.settings
+    ImGui.SetNextWindowSize(1040, 680, ImGuiCond.FirstUseEver)
+    if ImGui.SetNextWindowSizeConstraints then ImGui.SetNextWindowSizeConstraints(780, 460, 2400, 1600) end
+    Theme.Push()
+    local p = Theme.current
+    local visible = ImGui.Begin("Night City Menu##ncm", MAIN_FLAGS)
+    if visible then
+        ImGui.SetWindowFontScale(s.fontScale)   -- child windows inherit this
         local _, h = ImGui.GetContentRegionAvail()
-        if ImGui.BeginChild("##sidebar", 160, h, true) then
-            Core.TryQuiet("sidebar", DrawSidebar)
-        end
+
+        -- Bordered children keep their inner padding; the border itself is made invisible.
+        ImGui.PushStyleColor(ImGuiCol.Border, 0, 0, 0, 0)
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, p.panel[1], p.panel[2], p.panel[3], 1)
+        local sidebar = ImGui.BeginChild("##sidebar", SIDEBAR_WIDTH * s.fontScale, h, true, ImGuiWindowFlags.NoScrollbar)
+        ImGui.PopStyleColor(2)
+        if sidebar then UI.Guard("sidebar", DrawSidebar) end
         ImGui.EndChild()
+
         ImGui.SameLine()
-        if ImGui.BeginChild("##content", 0, h, true) then
-            Core.TryQuiet("page", DrawContent)
-        end
+        ImGui.PushStyleColor(ImGuiCol.Border, 0, 0, 0, 0)
+        local content = ImGui.BeginChild("##content", 0, h, true)
+        ImGui.PopStyleColor(1)
+        if content then DrawPage() end
         ImGui.EndChild()
     end
     ImGui.End()

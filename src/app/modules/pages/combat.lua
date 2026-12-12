@@ -1,6 +1,7 @@
 -- Night City Menu :: Combat page
 -- Weapon features work by putting stat modifiers on the stats object of the weapon in your hands.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Features = require("modules/features")

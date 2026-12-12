@@ -1,6 +1,7 @@
 -- Night City Menu :: theme
 -- Colour palettes and ImGui style push/pop.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Theme = {}
 
 local function hex(h, a)
@@ -42,12 +43,37 @@ Theme.palettes = {
         border = hex("FF9F1C", 0.35), text = hex("F1E9DA"), dim = hex("9B8E77"),
         onAccent = hex("0E0B07"),
     },
+    -- Soft dark themes made for the card layout (subtle borders, one bright accent).
+    {
+        name = "Midnight Blue",
+        accent = hex("4C8DFF"), accent2 = hex("8B7CFF"), danger = hex("FF4D6A"),
+        bg = hex("090B11", 0.98), panel = hex("10141D"), raised = hex("1A2130"),
+        border = hex("FFFFFF", 0.07), text = hex("E4E9F2"), dim = hex("7A869C"),
+        onAccent = hex("FFFFFF"),
+    },
+    {
+        name = "Violet Haze",
+        accent = hex("A070FF"), accent2 = hex("4CC9F0"), danger = hex("FF4D6A"),
+        bg = hex("0B0912", 0.98), panel = hex("131022"), raised = hex("1E1A33"),
+        border = hex("FFFFFF", 0.07), text = hex("EAE6F7"), dim = hex("8A84A3"),
+        onAccent = hex("FFFFFF"),
+    },
+    {
+        name = "Mint",
+        accent = hex("2EE6A6"), accent2 = hex("4C8DFF"), danger = hex("FF4D6A"),
+        bg = hex("070D0C", 0.98), panel = hex("0E1615"), raised = hex("172422"),
+        border = hex("FFFFFF", 0.07), text = hex("E2F2EE"), dim = hex("7B928D"),
+        onAccent = hex("06110E"),
+    },
 }
 
-Theme.current = Theme.palettes[1]
+Theme.DEFAULT = 5       -- Midnight Blue
+Theme.spacingY = 8      -- vertical item spacing pushed below (cards measure their height with it)
+
+Theme.current = Theme.palettes[Theme.DEFAULT]
 
 function Theme.Select(index)
-    Theme.current = Theme.palettes[index] or Theme.palettes[1]
+    Theme.current = Theme.palettes[index] or Theme.palettes[Theme.DEFAULT]
 end
 
 function Theme.Names()
@@ -126,17 +152,20 @@ function Theme.Push()
     col(ImGuiCol.TableRowBgAlt, p.raised, 0.35)
     col(ImGuiCol.TextSelectedBg, p.accent, 0.35)
 
-    var(ImGuiStyleVar.WindowRounding, 2)
-    var(ImGuiStyleVar.ChildRounding, 2)
-    var(ImGuiStyleVar.FrameRounding, 2)
-    var(ImGuiStyleVar.GrabRounding, 1)
-    var(ImGuiStyleVar.PopupRounding, 2)
-    var(ImGuiStyleVar.ScrollbarSize, 10)
+    var(ImGuiStyleVar.WindowRounding, 12)
+    var(ImGuiStyleVar.ChildRounding, 10)
+    var(ImGuiStyleVar.FrameRounding, 6)
+    var(ImGuiStyleVar.GrabRounding, 6)
+    var(ImGuiStyleVar.PopupRounding, 8)
+    var(ImGuiStyleVar.ScrollbarRounding, 8)
+    var(ImGuiStyleVar.TabRounding, 6)
+    var(ImGuiStyleVar.ScrollbarSize, 8)
     var(ImGuiStyleVar.WindowBorderSize, 1)
+    var(ImGuiStyleVar.ChildBorderSize, 1)   -- 0 would also remove the padding of child windows
     var(ImGuiStyleVar.FrameBorderSize, 0)
-    var(ImGuiStyleVar.WindowPadding, 12, 10)
-    var(ImGuiStyleVar.FramePadding, 8, 5)
-    var(ImGuiStyleVar.ItemSpacing, 8, 7)
+    var(ImGuiStyleVar.WindowPadding, 12, 12)
+    var(ImGuiStyleVar.FramePadding, 10, 6)
+    var(ImGuiStyleVar.ItemSpacing, 8, Theme.spacingY)
 end
 
 function Theme.Pop()

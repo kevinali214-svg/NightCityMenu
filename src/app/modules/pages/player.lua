@@ -1,5 +1,6 @@
 -- Night City Menu :: Player page features & actions
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Features = require("modules/features")

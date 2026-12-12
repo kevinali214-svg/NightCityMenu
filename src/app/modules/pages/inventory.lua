@@ -2,6 +2,7 @@
 -- Quick-give presets plus a searchable browser over every item record in TweakDB.
 -- The catalogue is built a slice per frame so opening it never freezes the game.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Theme = require("modules/theme")
@@ -154,7 +155,7 @@ local function DrawQuick()
             local exists = TweakDB:GetRecord(entry[2]) ~= nil
             W.BeginDisabled(not exists)
             if W.Button(entry[1] .. " x100##" .. entry[2]) then Inventory.Give(entry[2], 100, entry[1] .. " component") end
-            W.EndDisabled(not exists)
+            W.EndDisabled()
             W.Tooltip(entry[2] .. (exists and "" or "  (not in this game version)"))
         end
     end
@@ -168,7 +169,7 @@ local function DrawCustomId()
     local valid = view.customId ~= "" and TweakDB:GetRecord(view.customId) ~= nil
     W.BeginDisabled(not valid)
     if W.Primary("Give##custom") then Inventory.Give(view.customId, view.quantity) end
-    W.EndDisabled(not valid)
+    W.EndDisabled()
     if view.customId ~= "" then
         ImGui.SameLine()
         if valid then W.Chip("valid") else W.Chip("unknown ID", Theme.current.danger) end

@@ -1,5 +1,6 @@
 -- Night City Menu :: Vehicles page (current vehicle tools, invulnerable vehicles, garage)
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Features = require("modules/features")
 local Theme = require("modules/theme")
@@ -184,7 +185,16 @@ function Vehicles.Draw(now)
     if W.Button("Flip upright", 120) then Vehicles.Flip() end
     ImGui.SameLine()
     if W.Button("Lift +5 m", 100) then Vehicles.Boost(5) end
-    W.EndDisabled(not Core.cache.inVehicle)
+    W.EndDisabled()
+
+    W.Section("Spawn a vehicle", "any vehicle in the game, including modded ones")
+    if W.Primary("Open the vehicle spawner") then
+        local Config = require("modules/config")
+        Config.data.values.spawnerTab = 2
+        Config.data.settings.lastPage = "spawner"
+        Config.Touch()
+    end
+    W.Help("The garage below adds vehicles to the list you call from your phone. The spawner puts one in front of you right now.")
     DrawGarage(now)
 end
 

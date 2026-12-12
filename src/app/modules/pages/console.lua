@@ -1,0 +1,263 @@
+-- Night City Menu :: Lua console
+-- Type Lua, press Run, see what it returned or printed. Code runs with the same access as Cyber
+-- Engine Tweaks' own console (the whole game API), plus a few shortcuts from this menu.
+-- Code only ever comes from this text box or from snippets you saved yourself; nothing is loaded
+-- from files or run automatically.
+
+local ImGui = require("modules/gui")
+local Core = require("modules/core")
+local Config = require("modules/config")
+local Theme = require("modules/theme")
+local W = require("modules/widgets")
+local E = require("modules/entities")
+
+local Console = {
+    code = "",
+    output = {},        -- { kind = "in"|"out"|"print"|"error"|"info", text }
+    history = {},       -- most recent first, this session only
+    snippetName = "",
+}
+
+local MAX_OUTPUT = 300
+local MAX_CODE = 8192
+local MAX_STEPS = 1e8     -- instruction budget before a script is stopped (where the guard exists)
+
+local EXAMPLES = {
+    { "Where am I?", 'local p = player():GetWorldPosition()\nreturn string.format("%.1f, %.1f, %.1f", p.x, p.y, p.z)' },
+    { "Game time", 'local t = Game.GetTimeSystem():GetGameTime()\nreturn string.format("%02d:%02d", t:Hours(), t:Minutes())' },
+    { "What am I looking at?", 'local t = target()\nreturn t and t:GetClassName().value or "nothing"' },
+    { "Give 10,000 eddies", 'Game.AddToInventory("Items.money", 10000)\nreturn "done"' },
+    { "Spawn two Judys", 'spawn("Character.Judy", 2)' },
+    { "Count spawned", 'return #spawned() .. " entities spawned by the menu"' },
+}
+
+local function emit(kind, text)
+    text = tostring(text)
+    if #text > 4000 then text = text:sub(1, 4000) .. " ... (cut)" end
+    for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+        table.insert(Console.output, { kind = kind, text = line })
+    end
+    while #Console.output > MAX_OUTPUT do table.remove(Console.output, 1) end
+end
+
+---Readable text for a returned value.
+local function show(v, depth)
+    local t = type(v)
+    if t == "string" then return depth and string.format("%q", v) or v end
+    if t ~= "table" then return tostring(v) end
+    if depth then return "{...}" end
+    local parts, n = {}, 0
+    for k, x in pairs(v) do
+        n = n + 1
+        if n > 25 then parts[#parts + 1] = "..." break end
+        parts[#parts + 1] = tostring(k) .. " = " .. show(x, true)
+    end
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+local function pack(...) return select("#", ...), { ... } end
+
+-- Shortcuts scripts can use. They are handed to the script as local variables (see PRELUDE), so
+-- nothing global is replaced and it works on builds without setfenv.
+local PRELUDE = "local print, player, target, spawn, spawned, notify = ...; "
+local shortcuts = {
+    function(...)                                   -- print
+        local n, args = pack(...)
+        local out = {}
+        for i = 1, n do out[i] = show(args[i]) end
+        emit("print", table.concat(out, "    "))
+    end,
+    function() return Core.Player() end,            -- player
+    function() return E.LookedAt() end,             -- target
+    function(record, count, kind)                   -- spawn
+        return E.Request(kind == "vehicle" and "vehicle" or "npc", record, record, {}, count or 1)
+    end,
+    function() return E.list end,                   -- spawned
+    function(text) Core.Notify(tostring(text), "info") end,   -- notify
+}
+
+---True when a runaway script can be stopped on this build.
+function Console.HasGuard()
+    return type(debug) == "table" and type(debug.sethook) == "function"
+end
+
+---Compiles and runs `code`. Returns true when it ran without an error.
+function Console.Execute(code)
+    if type(code) ~= "string" or code:gsub("%s", "") == "" then return false end
+    emit("in", "> " .. (code:gsub("\n", "\n  ")))
+    if type(loadstring) ~= "function" then
+        emit("error", "This Cyber Engine Tweaks build does not allow running code from a mod.")
+        return false
+    end
+
+    -- Like a calculator: "1 + 1" works without writing "return".
+    local fn, err = loadstring(PRELUDE .. "return " .. code, "=console")
+    if not fn then fn, err = loadstring(PRELUDE .. code, "=console") end
+    if not fn then
+        emit("error", tostring(err))
+        return false
+    end
+
+    local guarded = Console.HasGuard()
+    if guarded then
+        -- Count hooks only fire in interpreted code, so the script is kept out of the JIT.
+        if jit and jit.off then pcall(jit.off, fn, true) end
+        debug.sethook(function() error("stopped: the script ran too long (endless loop?)", 2) end, "", MAX_STEPS)
+    end
+    local started = os.clock and os.clock() or 0
+    local n, results = pack(pcall(fn, unpack(shortcuts)))
+    if guarded then debug.sethook() end
+
+    local ms = ((os.clock and os.clock() or 0) - started) * 1000
+    if not results[1] then
+        emit("error", tostring(results[2]))
+        return false
+    end
+    if n > 1 then
+        local out = {}
+        for i = 2, n do out[#out + 1] = show(results[i]) end
+        emit("out", table.concat(out, ", "))
+    end
+    if ms >= 50 then emit("info", string.format("took %.0f ms", ms)) end
+    return true
+end
+
+---Queues the code for the next game update (never runs while the overlay is being drawn).
+function Console.Run(code)
+    code = code or Console.code
+    if type(code) ~= "string" or code:gsub("%s", "") == "" then
+        Core.Notify("The Lua console is empty.", "info")
+        return
+    end
+    if Console.history[1] ~= code then
+        table.insert(Console.history, 1, code)
+        while #Console.history > 15 do table.remove(Console.history) end
+    end
+    Core.Defer("Lua console", function()
+        local ok = Console.Execute(code)
+        Core.Log(ok and "info" or "warn", "Lua console: ran " .. #code .. " characters" .. (ok and "" or " (error)"))
+    end)
+end
+
+-- Drawing ----------------------------------------------------------------------------------------------
+
+local function firstLine(code)
+    local line = code:match("^%s*([^\n]*)") or ""
+    if #line > 48 then line = line:sub(1, 45) .. "..." end
+    return line
+end
+
+local function DrawEditor()
+    W.Section("Lua console", "runs with the full game API")
+    local w = ImGui.GetContentRegionAvail()
+    if ImGui.InputTextMultiline then
+        local text, changed = ImGui.InputTextMultiline("##luacode", Console.code, MAX_CODE, w, 150)
+        if changed and type(text) == "string" then Console.code = text end
+    else
+        ImGui.SetNextItemWidth(w)
+        local text, changed = ImGui.InputText("##luacode", Console.code, MAX_CODE)
+        if changed and type(text) == "string" then Console.code = text end
+    end
+
+    if W.Primary("Run", 90) then Console.Run() end
+    W.Tooltip("Also available as a hotkey: \"Run Lua console code\" in CET > Bindings.")
+    ImGui.SameLine()
+    if W.Button("Clear code") then Console.code = "" end
+    ImGui.SameLine()
+    if W.Button("Clear output") then Console.output = {} end
+    if not Console.HasGuard() then
+        W.Wrapped("This build cannot stop a runaway script: an endless loop (while true do end) freezes the game until you close it.")
+    end
+    W.Dim("Shortcuts: player()  target()  spawn(record, count)  spawned()  notify(text)  print(...)")
+end
+
+local function DrawOutput()
+    local p = Theme.current
+    W.Section("Output", tostring(#Console.output) .. " lines")
+    if #Console.output == 0 then
+        W.Dim("Nothing yet. Try:  1 + 1")
+        return
+    end
+    ImGui.BeginChild("##luaout", 0, 190, true)
+    for _, line in ipairs(Console.output) do
+        local c = p.text
+        if line.kind == "error" then c = p.danger
+        elseif line.kind == "in" then c = p.dim
+        elseif line.kind == "out" then c = p.accent
+        elseif line.kind == "info" then c = p.dim end
+        ImGui.PushStyleColor(ImGuiCol.Text, c[1], c[2], c[3], 1)
+        ImGui.TextWrapped(line.text)
+        ImGui.PopStyleColor(1)
+    end
+    -- Keep the newest line in view.
+    if ImGui.SetScrollHereY and Console.scrollTo ~= #Console.output then
+        ImGui.SetScrollHereY(1.0)
+        Console.scrollTo = #Console.output
+    end
+    ImGui.EndChild()
+end
+
+local function DrawSnippets(now)
+    W.Section("Snippets", "saved with the menu's settings")
+    local list = Config.data.snippets
+    ImGui.SetNextItemWidth(220)
+    local name, changed = ImGui.InputTextWithHint("##snipname", "Name for the code above...", Console.snippetName, 48)
+    if changed and type(name) == "string" then Console.snippetName = name end
+    ImGui.SameLine()
+    local canSave = Console.snippetName ~= "" and Console.code:gsub("%s", "") ~= "" and #list < 30
+    W.BeginDisabled(not canSave)
+    if W.Button("Save") then
+        for i = #list, 1, -1 do
+            if list[i].name == Console.snippetName then table.remove(list, i) end
+        end
+        table.insert(list, 1, { name = Console.snippetName, code = Console.code })
+        Console.snippetName = ""
+        Config.Touch()
+        Core.Notify("Snippet saved.", "info")
+    end
+    W.EndDisabled()
+
+    for i, s in ipairs(list) do
+        if type(s) == "table" and type(s.code) == "string" then
+            ImGui.PushID(i)
+            if ImGui.SmallButton("Load") then Console.code = s.code end
+            ImGui.SameLine()
+            if ImGui.SmallButton("Run") then Console.Run(s.code) end
+            ImGui.SameLine()
+            if W.Confirm("delsnip" .. i, "x", now) then
+                table.remove(list, i)
+                Config.Touch()
+                ImGui.PopID()
+                break
+            end
+            ImGui.SameLine()
+            ImGui.Text(tostring(s.name))
+            W.Tooltip(s.code)
+            ImGui.PopID()
+        end
+    end
+
+    W.Dim("Examples")
+    for i, ex in ipairs(EXAMPLES) do
+        if i > 1 and i % 3 ~= 1 then ImGui.SameLine() end
+        if ImGui.SmallButton(ex[1] .. "##ex" .. i) then Console.code = ex[2] end
+        W.Tooltip(ex[2])
+    end
+
+    if #Console.history > 0 then
+        W.Dim("History")
+        for i, code in ipairs(Console.history) do
+            if i > 6 then break end
+            if ImGui.SmallButton(firstLine(code) .. "##hist" .. i) then Console.code = code end
+            W.Tooltip(code)
+        end
+    end
+end
+
+function Console.Draw(now)
+    DrawEditor()
+    DrawOutput()
+    DrawSnippets(now)
+end
+
+return Console

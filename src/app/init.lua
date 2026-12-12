@@ -16,6 +16,13 @@ local Inventory = require("modules/pages/inventory")
 local Vehicles = require("modules/pages/vehicles")
 local Teleport = require("modules/pages/teleport")
 local Graphics = require("modules/pages/graphics")
+local Spawner = require("modules/pages/spawner")
+local Peds = require("modules/pages/peds")
+local Console = require("modules/pages/console")
+local Entities = require("modules/entities")
+local Catalog = require("modules/catalog")
+local Gui = require("modules/gui")
+local W = require("modules/widgets")
 
 Core.config = Config.Load()
 Theme.Select(Config.data.settings.theme)
@@ -42,73 +49,109 @@ hotkey("hud", "Show / hide active-features HUD", function()
     Config.Touch()
 end)
 hotkey("panic", "PANIC: disable every feature", Features.DisableAll)
+hotkey("locktarget", "NPC Control: lock the NPC / vehicle under the crosshair", Peds.LockLookedAt)
+hotkey("freezetarget", "NPC Control: freeze / unfreeze locked target", Peds.ToggleFreezeTarget)
+hotkey("bringspawns", "NPC Control: bring my spawned NPCs to me", Peds.BringSpawned)
+hotkey("respawn", "Spawner: spawn the last thing again", Spawner.RespawnLast)
+hotkey("despawnall", "Spawner: despawn everything spawned by the menu", function()
+    Core.Defer("Despawn", function() Entities.DespawnAll() end)
+end)
+hotkey("runlua", "Run Lua console code", function() Console.Run() end)
 
 -- Events ------------------------------------------------------------------------------------------
 
+-- Every stage of every event is protected on its own: one failing part (a game API that changed,
+-- a bug) is logged once and the others keep running.
+local function stage(label, fn, ...)
+    return Core.TryQuiet(label, fn, ...)
+end
+
 registerForEvent("onInit", function()
-    Features.Init()
+    stage("features init", Features.Init)
     Core.OnSessionStart(Features.OnSession)
+    Core.OnSessionStart(Entities.OnSession)
     -- Record which graphics options this game version offers (lets presets be tuned to it).
     Core.OnSessionStart(Graphics.DumpOptions)
     Core.OnSessionStart(Graphics.LogState)
     -- The player's entity ID can be identical across loads, so a fresh attach forces a new session.
-    Observe("PlayerPuppet", "OnGameAttached", function() Core.sessionKey = nil end)
+    stage("session observer", function()
+        Observe("PlayerPuppet", "OnGameAttached", function() Core.sessionKey = nil end)
+    end)
     Core.Log("info", "Night City Menu " .. Core.version .. " loaded (" .. #Features.list .. " toggles)")
 end)
 
 registerForEvent("onOverlayOpen", function() Core.overlayOpen = true end)
 registerForEvent("onOverlayClose", function()
     Core.overlayOpen = false
-    if Config.dirty then Config.Save() end
+    if Config.dirty then stage("save config", Config.Save) end
 end)
 
 registerForEvent("onUpdate", function(dt)
+    dt = tonumber(dt) or 0
     Core.time = Core.time + dt
-    Core.RunDeferred()
-    Graphics.Update(dt)
-    Core.UpdateSession()
-    Features.Update(dt)
-    Inventory.Update()
-    Core.Every("cache", 0.25, Core.RefreshCache)
-    Core.Every("autosave", 5, function()
-        if Config.dirty then Config.Save() end
+    stage("deferred actions", Core.RunDeferred)
+    stage("graphics update", Graphics.Update, dt)
+    stage("session", Core.UpdateSession)
+    stage("features update", Features.Update, dt)
+    stage("inventory update", Inventory.Update)
+    stage("catalogues", Catalog.UpdateAll)
+    stage("entities", Entities.Update, dt)
+    stage("npc control", Peds.Update)
+    stage("timers", function()
+        Core.Every("cache", 0.25, Core.RefreshCache)
+        Core.Every("autosave", 5, function()
+            if Config.dirty then Config.Save() end
+        end)
     end)
 end)
 
+local function DrawEverything()
+    if Core.overlayOpen then UI.Guard("main window", UI.DrawMain) end
+    UI.Guard("hud", UI.DrawHud)
+    UI.Guard("fps overlay", Graphics.DrawOverlay)
+    UI.Guard("toasts", UI.DrawToasts)
+end
+
 registerForEvent("onDraw", function()
-    if Core.overlayOpen then UI.DrawMain() end
-    UI.DrawHud()
-    Core.TryQuiet("fps overlay", Graphics.DrawOverlay)
-    UI.DrawToasts()
+    -- Whatever happens inside, the frame ends with every ImGui scope closed.
+    local ok, err = Gui.Protect(DrawEverything)
+    if not ok then
+        W.AbortLayout()
+        Core.LogOnce("draw: " .. tostring(err))
+    end
 end)
 
 registerForEvent("onShutdown", function()
     -- Leave the world as we found it: time dilation would otherwise stick until the game restarts.
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
-    if Config.dirty then Config.Save() end
+    pcall(Entities.Unload)
+    if Config.dirty then pcall(Config.Save) end
 end)
 
 -- Hot reload (sent by the loader) ---------------------------------------------------------------------
 
 registerForEvent("onBeforeReload", function()
-    if Config.dirty then Config.Save() end
+    if Config.dirty then stage("save config", Config.Save) end
 end)
 
 -- This build is being replaced: undo everything it applied to the game, but keep the saved toggles
 -- so the next build turns the same ones back on.
 registerForEvent("onUnload", function()
-    Features.Unload()
+    stage("features unload", Features.Unload)
+    stage("entities unload", Entities.Unload)
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
-    Config.Save()
+    stage("save config", Config.Save)
 end)
 
 registerForEvent("onHotReload", function(reason)
-    local b = Loader and Loader.build or {}
-    Core.Notify(string.format("Hot reloaded build %s (%s)", tostring(b.build or "?"), reason), "info")
+    stage("hot reload notice", function()
+        local b = Loader and Loader.build or {}
+        Core.Notify(string.format("Hot reloaded build %s (%s)", tostring(b.build or "?"), tostring(reason)), "info")
+    end)
 end)
 
 registerForEvent("onReloadFailed", function()
-    Core.Notify("New build failed to load, still on the old one. See the loader window.", "error")
+    stage("reload failed notice", Core.Notify, "New build failed to load, still on the old one. See the loader window.", "error")
 end)
 
 return {}

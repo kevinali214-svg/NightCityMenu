@@ -6,9 +6,10 @@ local FILE = "config.json"
 
 local function Defaults()
     return {
-        schema = 1,
+        schema = 2,
         settings = {
-            theme = 1,              -- index into Theme.palettes
+            theme = 5,              -- index into Theme.palettes (5 = Midnight Blue)
+            compactRows = true,     -- toggles on one line; descriptions as tooltips
             fontScale = 1.0,
             toasts = true,
             hudWarnings = false,    -- also show the game's own on-screen warning text
@@ -27,9 +28,17 @@ local function Defaults()
             giveAmount = 1,
             moneyAmount = 100000,
             weather = 1,
+            spawnLimitNpc = 12,     -- most spawned NPCs alive at once (hard cap in entities.lua)
+            spawnLimitVehicle = 6,
+            spawnMode = 0,          -- 0 default, 1 friendly, 2 companion, 3 hostile
+            spawnCount = 1,
+            spawnInvulnerable = false,
+            pedRadius = 15,         -- metres, for "everyone nearby" actions
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true
+        recentSpawns = {},          -- { kind, record, label }, newest first
+        snippets = {},              -- Lua console: { name, code }
     }
 end
 
@@ -55,6 +64,12 @@ function Config.Load()
         if ok and type(decoded) == "table" then data = decoded end
     end
     Config.data = Merge(data or {}, Defaults())
+    -- Schema 2: the card layout arrived with its own themes; move existing installs onto the new default once.
+    if (tonumber(Config.data.schema) or 1) < 2 then
+        Config.data.schema = 2
+        Config.data.settings.theme = 5
+        Config.dirty = true
+    end
     return Config.data
 end
 

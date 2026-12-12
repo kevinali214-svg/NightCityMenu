@@ -1,6 +1,7 @@
 -- Night City Menu :: Teleport page
 -- Saved locations (persisted), back-history, blink forward, vertical nudges and raw coordinates.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
 local Config = require("modules/config")
 local Theme = require("modules/theme")
@@ -91,9 +92,9 @@ local function DrawPosition()
     ImGui.SameLine()
     if W.Button("Down 2 m") then Teleport.Nudge(-2) end
 
-    W.BeginDisabled(#history == 0)
+    W.BeginDisabled(#history == 0)   -- the Back button below changes #history; the region remembers its own state
     if W.Button(string.format("Back (%d)", #history), 130) then Teleport.Back() end
-    W.EndDisabled(#history == 0)
+    W.EndDisabled()
     W.Tooltip("Return to where you were before the last teleport.")
 end
 

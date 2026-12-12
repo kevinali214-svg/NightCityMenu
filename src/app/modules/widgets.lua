@@ -1,13 +1,79 @@
 -- Night City Menu :: widgets
 -- Reusable, themed ImGui building blocks.
 
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Theme = require("modules/theme")
 
 local W = {}
 
 local hasDrawList = ImGui.GetWindowDrawList ~= nil and ImGui.ImDrawListAddRectFilled ~= nil
 
----Angular toggle switch. Returns the new value and whether it was clicked.
+W.hasDrawList = hasDrawList
+
+-- Drawing helpers ---------------------------------------------------------------------------------
+-- Rounded corners and draw-list text are tried once; if this CET build does not accept them the menu
+-- falls back to square corners / normal text instead of erroring every frame.
+
+local roundedFill, roundedLine, drawText = nil, nil, nil
+
+function W.RectFilled(dl, x1, y1, x2, y2, col, rounding)
+    if rounding and rounding > 0 and roundedFill ~= false then
+        if pcall(ImGui.ImDrawListAddRectFilled, dl, x1, y1, x2, y2, col, rounding) then roundedFill = true return end
+        roundedFill = false
+    end
+    ImGui.ImDrawListAddRectFilled(dl, x1, y1, x2, y2, col)
+end
+
+function W.Rect(dl, x1, y1, x2, y2, col, rounding)
+    if rounding and rounding > 0 and roundedLine ~= false then
+        if pcall(ImGui.ImDrawListAddRect, dl, x1, y1, x2, y2, col, rounding) then roundedLine = true return end
+        roundedLine = false
+    end
+    ImGui.ImDrawListAddRect(dl, x1, y1, x2, y2, col)
+end
+
+function W.LineHeight()
+    local h = ImGui.GetTextLineHeight and ImGui.GetTextLineHeight()
+    if type(h) == "number" and h > 0 then return h end
+    return ImGui.GetFrameHeight() - 12
+end
+
+function W.TextWidth(text)
+    local w = ImGui.CalcTextSize and ImGui.CalcTextSize(text)
+    if type(w) == "number" then return w end
+    return #text * 7
+end
+
+---Draws text at a screen position without moving the layout cursor.
+function W.TextAt(x, y, color, text, alpha)
+    if hasDrawList and drawText ~= false and ImGui.ImDrawListAddText then
+        if pcall(ImGui.ImDrawListAddText, ImGui.GetWindowDrawList(), x, y, Theme.U32(color, alpha), text) then
+            drawText = true
+            return
+        end
+        drawText = false
+    end
+    local cx, cy = ImGui.GetCursorScreenPos()
+    ImGui.SetCursorScreenPos(x, y)
+    ImGui.TextColored(color[1], color[2], color[3], (color[4] or 1) * (alpha or 1), text)
+    ImGui.SetCursorScreenPos(cx, cy)
+end
+
+local function mix(a, b, t)
+    return { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t, 1 }
+end
+
+-- Switch ---------------------------------------------------------------------------------------------
+
+---Width and height of W.Switch (for right-aligning it).
+function W.SwitchSize()
+    local h = math.floor(ImGui.GetFrameHeight() * 0.72)
+    return math.floor(h * 1.85), h
+end
+
+local switchAnim = {}
+
+---Pill toggle switch with a sliding knob. Returns the new value and whether it was clicked.
 function W.Switch(id, value)
     local p = Theme.current
     if not hasDrawList then
@@ -15,50 +81,190 @@ function W.Switch(id, value)
         return v, pressed
     end
 
-    local h = ImGui.GetFrameHeight() - 4
-    local w = h * 1.9
+    local w, h = W.SwitchSize()
+    local fh = ImGui.GetFrameHeight()
     local x, y = ImGui.GetCursorScreenPos()
-    y = y + 2
-    ImGui.SetCursorScreenPos(x, y)
-    local pressed = ImGui.InvisibleButton("##sw_" .. id, w, h)
+    local pressed = ImGui.InvisibleButton("##sw_" .. id, w, fh)
     local hovered = ImGui.IsItemHovered()
-    local dl = ImGui.GetWindowDrawList()
-    local gap = 3
-    local knob = h - gap * 2
-
     if pressed then value = not value end
 
-    if value then
-        ImGui.ImDrawListAddRectFilled(dl, x, y, x + w, y + h, Theme.U32(p.accent, hovered and 0.32 or 0.22))
-        ImGui.ImDrawListAddRect(dl, x, y, x + w, y + h, Theme.U32(p.accent))
-        ImGui.ImDrawListAddRectFilled(dl, x + w - gap - knob, y + gap, x + w - gap, y + h - gap, Theme.U32(p.accent))
-    else
-        ImGui.ImDrawListAddRectFilled(dl, x, y, x + w, y + h, Theme.U32(p.raised))
-        ImGui.ImDrawListAddRect(dl, x, y, x + w, y + h, Theme.U32(p.dim, hovered and 0.9 or 0.5))
-        ImGui.ImDrawListAddRectFilled(dl, x + gap, y + gap, x + gap + knob, y + h - gap, Theme.U32(p.dim))
+    local target = value and 1 or 0
+    local t = switchAnim[id]
+    if t == nil then t = target end
+    t = t + (target - t) * 0.3
+    if math.abs(target - t) < 0.02 then t = target end
+    switchAnim[id] = t
+
+    local dl = ImGui.GetWindowDrawList()
+    local top = y + (fh - h) / 2
+    local track = mix(p.raised, p.accent, t)
+    W.RectFilled(dl, x, top, x + w, top + h, Theme.U32(track, hovered and 1 or 0.9), h / 2)
+    if hovered or t < 1 then
+        W.Rect(dl, x, top, x + w, top + h, Theme.U32(hovered and p.accent or p.dim, hovered and 0.8 or 0.35 * (1 - t)), h / 2)
     end
+    local r = h / 2 - 3
+    local cx = x + 3 + r + t * (w - 2 * r - 6)
+    W.RectFilled(dl, cx - r, top + 3, cx + r, top + h - 3, Theme.U32(mix(p.dim, p.onAccent, t)), r)
     return value, pressed
 end
 
----Upper-case section title with an accent rule underneath.
-function W.Section(title, subtitle)
+-- Cards and grid -------------------------------------------------------------------------------------
+-- A card is a rounded panel with a title. Pages just call W.Section(title): it closes the card before
+-- it and opens a new one, so page code stays a flat list of sections. The panel is drawn behind the
+-- content using the height measured on the previous frame.
+
+local layout = { card = nil, grid = nil, heights = {}, scope = "", n = 0 }
+
+---Called once per frame before a page is drawn. `scope` keeps card heights apart per page.
+function W.BeginFrame(scope)
+    layout.scope, layout.n = tostring(scope), 0
+end
+
+function W.EndCard()
+    local c = layout.card
+    if not c then return end
+    layout.card = nil
+    if c.open then ImGui.EndTable() end
+    local _, cy = ImGui.GetCursorScreenPos()
+    layout.heights[c.key] = cy - c.y - Theme.spacingY
+    ImGui.Dummy(0, 2)
+end
+
+function W.BeginCard(title, subtitle)
+    W.EndCard()
     local p = Theme.current
-    ImGui.Spacing()
-    Theme.Text(p.accent, string.upper(title))
-    if subtitle then
-        ImGui.SameLine()
-        Theme.Text(p.dim, subtitle)
-    end
-    if hasDrawList then
-        local x, y = ImGui.GetCursorScreenPos()
-        local w = ImGui.GetContentRegionAvail()
+    layout.n = layout.n + 1
+    local key = layout.scope .. "/" .. tostring(title) .. "/" .. layout.n
+    local x, y = ImGui.GetCursorScreenPos()
+    local w = ImGui.GetContentRegionAvail()
+    local h = layout.heights[key]
+    if hasDrawList and h and h > 4 then
         local dl = ImGui.GetWindowDrawList()
-        ImGui.ImDrawListAddRectFilled(dl, x, y, x + 36, y + 2, Theme.U32(p.accent))
-        ImGui.ImDrawListAddRectFilled(dl, x + 40, y + 1, x + w, y + 2, Theme.U32(p.border))
-        ImGui.Dummy(w, 6)
-    else
-        ImGui.Separator()
+        W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.panel), 8)
+        W.Rect(dl, x, y, x + w, y + h, Theme.U32(p.border), 8)
     end
+
+    -- A one-cell table gives the card its own padded, clipped content area that grows with its content.
+    local open = false
+    if ImGui.BeginTable then
+        local padded = ImGuiStyleVar.CellPadding ~= nil
+        if padded then ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, 14, 12) end
+        -- PadOuterX: without it a borderless table has no padding on its left and right edges.
+        open = ImGui.BeginTable("##card" .. layout.n, 1, ImGuiTableFlags.PadOuterX or 0)
+        if open then
+            ImGui.TableNextRow()
+            ImGui.TableNextColumn()
+        end
+        if padded then ImGui.PopStyleVar(1) end
+    end
+    layout.card = { key = key, y = y, open = open }
+
+    if title and title ~= "" then
+        if hasDrawList then
+            local tx, ty = ImGui.GetCursorScreenPos()
+            W.RectFilled(ImGui.GetWindowDrawList(), tx, ty + 2, tx + 3, ty + W.LineHeight() - 2, Theme.U32(p.accent), 1.5)
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 10)
+        end
+        Theme.Text(p.text, string.upper(title))
+        if subtitle then
+            ImGui.SameLine()
+            Theme.Text(p.dim, subtitle)
+        end
+        ImGui.Dummy(0, 1)
+    end
+end
+
+---Starts a two-column area; cards opened after this stack in the left column until W.GridNext().
+function W.BeginGrid(id)
+    W.EndCard()
+    local open = false
+    if ImGui.BeginTable then
+        open = ImGui.BeginTable("##grid" .. tostring(id), 2, ImGuiTableFlags.SizingStretchSame or 0)
+        if open then
+            ImGui.TableNextRow()
+            ImGui.TableNextColumn()
+        end
+    end
+    layout.grid = { open = open }
+end
+
+function W.GridNext()
+    W.EndCard()
+    if layout.grid and layout.grid.open then ImGui.TableNextColumn() end
+end
+
+function W.EndGrid()
+    W.EndCard()
+    local g = layout.grid
+    layout.grid = nil
+    if g and g.open then ImGui.EndTable() end
+end
+
+---Closes whatever card/grid is still open at the end of a page.
+function W.ResetLayout()
+    W.EndGrid()
+end
+
+local disabledStack = {}   -- conditions of the open W.BeginDisabled regions
+
+---Forgets open cards/grids/disabled regions without touching ImGui. Used after drawing failed: the
+---guarded ImGui layer has already closed everything, this only brings the bookkeeping back in line.
+function W.AbortLayout()
+    layout.card, layout.grid = nil, nil
+    disabledStack = {}
+end
+
+---Snapshot of the layout bookkeeping, for W.RestoreLayout after a guarded part failed.
+function W.LayoutState()
+    return { card = layout.card, grid = layout.grid, disabled = #disabledStack }
+end
+
+function W.RestoreLayout(state)
+    layout.card, layout.grid = state.card, state.grid
+    for i = #disabledStack, state.disabled + 1, -1 do disabledStack[i] = nil end
+end
+
+---Row of pill tabs. Returns the selected index (1-based) and whether it changed.
+function W.Segmented(id, labels, selected)
+    local p = Theme.current
+    local changed = false
+    ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 4, Theme.spacingY)
+    for i, label in ipairs(labels) do
+        if i > 1 then ImGui.SameLine() end
+        local on = i == selected
+        local pressed
+        if on then
+            pressed = W.Primary(label .. "##" .. id .. i)
+        else
+            ImGui.PushStyleColor(ImGuiCol.Text, p.dim[1], p.dim[2], p.dim[3], 1)
+            pressed = ImGui.Button(label .. "##" .. id .. i, 0, 0)
+            ImGui.PopStyleColor(1)
+        end
+        if pressed and not on then selected, changed = i, true end
+    end
+    ImGui.PopStyleVar(1)
+    return selected, changed
+end
+
+---"< page 2 / 7 >" for a long list. view.page is 0-based and kept in range.
+---Returns the first and last index to draw.
+function W.Pager(id, view, total, pageSize)
+    local pages = math.max(1, math.ceil(total / pageSize))
+    view.page = math.max(0, math.min(pages - 1, view.page or 0))
+    W.Dim(string.format("%d results", total))
+    ImGui.SameLine()
+    if ImGui.SmallButton("<##" .. id) then view.page = math.max(0, view.page - 1) end
+    ImGui.SameLine()
+    ImGui.Text(string.format("page %d / %d", view.page + 1, pages))
+    ImGui.SameLine()
+    if ImGui.SmallButton(">##" .. id) then view.page = math.min(pages - 1, view.page + 1) end
+    local first = view.page * pageSize + 1
+    return first, math.min(total, first + pageSize - 1)
+end
+
+---Section title: starts a new card.
+function W.Section(title, subtitle)
+    W.BeginCard(title, subtitle)
 end
 
 function W.Dim(text)
@@ -157,14 +363,22 @@ function W.Stepper(id, value, min, max, step, width)
     return math.max(min, math.min(max, value)), changed
 end
 
----Greys out the following widgets when `cond` is true. Always pair with W.EndDisabled(cond).
+---Greys out the following widgets when `cond` is true. Always pair with W.EndDisabled().
+---The region remembers its own condition, so it closes correctly even when a button inside it
+---changed whatever the condition was computed from.
 function W.BeginDisabled(cond)
+    cond = cond and true or false
+    disabledStack[#disabledStack + 1] = cond
     if not cond then return end
     if ImGui.BeginDisabled then ImGui.BeginDisabled(true)
     else ImGui.PushStyleVar(ImGuiStyleVar.Alpha, 0.45) end
 end
 
-function W.EndDisabled(cond)
+function W.EndDisabled()
+    local n = #disabledStack
+    if n == 0 then return end
+    local cond = disabledStack[n]
+    disabledStack[n] = nil
     if not cond then return end
     if ImGui.EndDisabled then ImGui.EndDisabled()
     else ImGui.PopStyleVar(1) end

@@ -48,7 +48,7 @@ function Core.Notify(text, kind)
         if #Core.toasts > 5 then table.remove(Core.toasts, 1) end
     end
     if cfg and cfg.settings.hudWarnings and kind ~= "error" then
-        local player = Game.GetPlayer()
+        local player = Core.Player()
         if player then pcall(function() player:SetWarningMessage(text) end) end
     end
 end
@@ -63,24 +63,27 @@ function Core.Try(label, fn, ...)
     return ok, result
 end
 
----Like Try, but logs quietly (for things that run every frame / every tick).
+---Like Try, but logs quietly (for things that run every frame / every tick). The same error is
+---written to the log once, however many frames it repeats for.
 function Core.TryQuiet(label, fn, ...)
     local ok, result = pcall(fn, ...)
-    if not ok then
-        local last = Core._lastQuiet
-        local msg = label .. ": " .. tostring(result)
-        if last ~= msg then
-            Core._lastQuiet = msg
-            Core.Log("error", msg)
-        end
-    end
+    if not ok then Core.LogOnce(label .. ": " .. tostring(result)) end
     return ok, result
+end
+
+local seenErrors, seenCount = {}, 0
+function Core.LogOnce(msg)
+    Core.errorCount = (Core.errorCount or 0) + 1
+    if seenErrors[msg] then return end
+    if seenCount >= 300 then seenErrors, seenCount = {}, 0 end
+    seenErrors[msg], seenCount = true, seenCount + 1
+    Core.Log("error", msg)
 end
 
 ---@return PlayerPuppet?
 function Core.Player()
-    local player = Game.GetPlayer()
-    if player == nil then return nil end
+    local ok, player = pcall(Game.GetPlayer)
+    if not ok or player == nil then return nil end
     return player
 end
 
@@ -129,7 +132,7 @@ end
 
 ---Detects a loaded save (the player entity changes on every load) and fires session handlers.
 function Core.UpdateSession()
-    local player = Game.GetPlayer()
+    local player = Core.Player()
     local key = nil
     if player then
         local ok, hash = pcall(function() return tostring(player:GetEntityID().hash) end)
@@ -179,6 +182,12 @@ function Core.RefreshCache()
 end
 
 -- Small utilities --------------------------------------------------------------------------------
+
+---Distance in metres between two positions (tables or vectors with x, y, z).
+function Core.Distance(a, b)
+    local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
 
 function Core.Clamp(v, lo, hi)
     if v < lo then return lo end
