@@ -64,6 +64,7 @@ end)
 
 registerForEvent("onUpdate", function(dt)
     Core.time = Core.time + dt
+    Core.RunDeferred()
     Graphics.Update(dt)
     Core.UpdateSession()
     Features.Update(dt)

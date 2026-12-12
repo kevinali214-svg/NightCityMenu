@@ -98,6 +98,22 @@ function Core.WithPlayer(label, fn)
     return Core.Try(label, fn, player)
 end
 
+---Queues fn to run on the next game update instead of right now. Button handlers run while the
+---overlay is being drawn; changing render settings (DLSS mode, etc.) from there has crashed the GPU
+---driver, so those go through here.
+function Core.Defer(label, fn)
+    Core.deferred = Core.deferred or {}
+    table.insert(Core.deferred, { label = label, fn = fn })
+end
+
+---Called from onUpdate.
+function Core.RunDeferred()
+    local list = Core.deferred
+    if not list or #list == 0 then return end
+    Core.deferred = {}
+    for _, d in ipairs(list) do Core.Try(d.label, d.fn) end
+end
+
 ---Runs fn at most once every `interval` seconds.
 function Core.Every(id, interval, fn)
     local last = Core.timers[id] or -math.huge

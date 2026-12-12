@@ -381,10 +381,15 @@ do
     for i = 1, 120 do frame(1 / 72) end           -- ~1.7 s of 72 fps
     -- The click-everything pass above applied presets from the page itself: go back to the originals.
     if M("modules/config").data.values.graphicsUndo then G.Undo() end
+    -- That pass also ticked the live "frame generation" checkbox before the (deferred) presets ran, so
+    -- the snapshot it undid may have had it on. Start the checks below from the game's real default.
+    settingsVars["/graphics/presets"].DLSSFrameGen.value = false
+    settingsVars["/graphics/presets"].FrameGeneration.index = 0
+    settingsState.restart = false
     local before = settingsVars["/graphics/presets"].DLSS.index
     G.ApplyPreset("balanced")
     check(settingsVars["/graphics/presets"].ResolutionScaling.values[settingsVars["/graphics/presets"].ResolutionScaling.index + 1] == "DLSS", "preset: upscaler set to DLSS")
-    check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Balanced", "preset: DLSS Balanced")
+    check(settingsVars["/graphics/presets"].DLSS.values[settingsVars["/graphics/presets"].DLSS.index + 1] == "Performance", "Balanced quality preset: DLSS Performance")
     check(settingsVars["/graphics/presets"].DLSS_BackendPreset.index == 1, "preset: Transformer model")
     check(settingsVars["/graphics/presets"].DLSSFrameGen.value == false, "Balanced preset: frame generation off")
     check(settingsVars["/graphics/presets"].FrameGeneration.index == 0, "Balanced preset: frame generation type Off")

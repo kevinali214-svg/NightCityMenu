@@ -138,7 +138,10 @@ end
 local function Write(group, name, value)
     local r = Read(group, name)
     if not r then return false, "not available" end
+    -- Values that are already right are left alone: re-writing a restart-required setting with the
+    -- same value can still make the game ask for a restart. Second result: true when it changed.
     if r.kind == "bool" then
+        if r.value == (value == true) then return true, false end
         r.var:SetValue(value == true)
     elseif r.kind == "list" then
         local idx
@@ -153,13 +156,15 @@ local function Write(group, name, value)
             idx = FindOption(r.options, value)
         end
         if idx == nil then return false, "no option '" .. tostring(type(value) == "table" and value[1] or value) .. "'" end
+        if idx == r.index then return true, false end
         r.var:SetIndex(idx)
     elseif r.kind == "int" or r.kind == "float" then
+        if type(r.value) == "number" and type(value) == "number" and math.abs(r.value - value) < 0.0001 then return true, false end
         r.var:SetValue(value)
     else
         return false, "unsupported type " .. tostring(r.type)
     end
-    return true
+    return true, true
 end
 
 local function Pending()
@@ -218,7 +223,7 @@ local P, A, RT, B, D = "/graphics/presets", "/graphics/advanced", "/graphics/ray
 local SECTIONS = {
     { title = "Upscaling & frame generation", note = "The biggest FPS levers. DLSS renders at a lower resolution and upscales the picture.", rows = {
         { P, "ResolutionScaling", "Upscaler", cost = "huge", tip = "DLSS is best on NVIDIA cards." },
-        { P, "DLSS", "DLSS mode", cost = "huge", tip = "Quality = sharpest, Balanced = best trade-off at 3440x1440, Performance = most FPS." },
+        { P, "DLSS", "DLSS mode", cost = "huge", tip = "Quality = sharpest, Balanced = in between, Performance = most FPS (what the Balanced quality preset uses)." },
         { P, "DLSS_BackendPreset", "DLSS model", tip = "Transformer looks noticeably sharper than Legacy for a few % FPS. Transformer2 is newer and heavier on 40-series cards." },
         { P, "DLSS_NewSharpness", "DLSS sharpness" },
         { P, "DLSSFrameGen", "DLSS Frame Generation", cost = "huge", tip = "Roughly doubles displayed FPS. Needs Windows hardware GPU scheduling on." },
@@ -273,15 +278,16 @@ local SECTIONS = {
     } },
 }
 
--- Balanced quality for an RTX 4060 (8 GB) at 3440x1440: DLSS Balanced (Transformer), no frame generation,
+-- Balanced quality for an RTX 4060 (8 GB) at 3440x1440: DLSS Performance (Transformer), no frame generation,
 -- the expensive-but-subtle effects lowered, everything you notice kept high. Raster only.
 -- Measured 2026-12-12: 83 real FPS without frame generation vs 51 real (~100 shown) with it, so it is off here.
+-- DLSS Balanced gave 70-80 FPS with dips to the mid-50s; the user chose DLSS Performance (98 FPS measured).
 local PRESETS = {
     {
         id = "balanced", name = "Balanced quality",
-        blurb = "RTX 4060 @ 3440x1440: DLSS Balanced, no frame generation, high textures and shadows, costly effects trimmed.",
+        blurb = "RTX 4060 @ 3440x1440: DLSS Performance, no frame generation, high textures and shadows, costly effects trimmed.",
         values = {
-            { P, "ResolutionScaling", "DLSS" }, { P, "DLSS", "Balanced" }, { P, "DLSS_BackendPreset", "Transformer" },
+            { P, "ResolutionScaling", "DLSS" }, { P, "DLSS", "Performance" }, { P, "DLSS_BackendPreset", "Transformer" },
             { P, "DLSSFrameGen", false }, { P, "FrameGeneration", "Off" }, { P, "DynamicResolutionScaling", false },
             { D, "ReflexMode", "Enabled" }, { D, "VSync", "Off" }, { D, "MaximumFPS_OnOff", false },
             { P, "TextureQuality", "High" },
@@ -307,7 +313,7 @@ local PRESETS = {
     },
     {
         id = "performance", name = "Max FPS",
-        blurb = "DLSS Performance + Frame Generation and medium effects, for high-refresh play.",
+        blurb = "Balanced plus Frame Generation and medium effects, for the most frames on screen.",
         base = "balanced",
         values = {
             -- NVIDIA frame generation: with Windows GPU scheduling on, the "FrameGeneration" list offers
@@ -361,11 +367,16 @@ function Graphics.ApplyPreset(id)
         if not Config.data.values.graphicsUndo then
             Config.data.values.graphicsUndo = Snapshot()   -- keep the very first snapshot (your own settings)
         end
-        local skipped = {}
+        local skipped, changed = {}, {}
         for _, v in ipairs(PresetValues(id)) do
-            local ok, err = Write(v[1], v[2], v[3])
-            if not ok then table.insert(skipped, v[2] .. " (" .. tostring(err) .. ")") end
+            local ok, info = Write(v[1], v[2], v[3])
+            if not ok then
+                table.insert(skipped, v[2] .. " (" .. tostring(info) .. ")")
+            elseif info then
+                table.insert(changed, v[2])
+            end
         end
+        Core.Log("info", "Preset '" .. id .. "' changed: " .. (#changed > 0 and table.concat(changed, ", ") or "nothing (already set)"))
         Config.data.values.graphicsPreset = id
         Config.Touch()
         Graphics.Apply(true)
@@ -565,13 +576,13 @@ local function DrawPresets(now)
     for _, p in ipairs(PRESETS) do
         local pressed
         if active == p.id then pressed = W.Primary(p.name .. "##preset", 250) else pressed = W.Button(p.name .. "##preset", 250) end
-        if pressed then Graphics.ApplyPreset(p.id) end
+        if pressed then Core.Defer("Preset", function() Graphics.ApplyPreset(p.id) end) end
         ImGui.SameLine()
         W.Wrapped(p.blurb)
     end
     local hasUndo = Config.data.values.graphicsUndo ~= nil
     W.BeginDisabled(not hasUndo)
-    if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Graphics.Undo() end
+    if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Core.Defer("Undo graphics", Graphics.Undo) end
     W.EndDisabled(not hasUndo)
     W.Tooltip("Your settings from before the first preset were saved and can be restored exactly.")
 end
@@ -635,9 +646,9 @@ local function DrawPendingBar()
     local p = Theme.current
     Theme.Text(p.accent, "You have unapplied graphics changes.")
     ImGui.SameLine()
-    if W.Primary("Apply##gfx") then Graphics.Apply() end
+    if W.Primary("Apply##gfx") then Core.Defer("Apply graphics", function() Graphics.Apply() end) end
     ImGui.SameLine()
-    if W.Button("Discard##gfx") then Graphics.Discard() end
+    if W.Button("Discard##gfx") then Core.Defer("Discard graphics", Graphics.Discard) end
 end
 
 function Graphics.Draw(now)
