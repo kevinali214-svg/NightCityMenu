@@ -174,6 +174,7 @@ local des = obj({
         assert(spec.position ~= nil and spec.orientation ~= nil and type(spec.tags) == "table", "CreateEntity: spec needs position, orientation, tags")
         world.nextId = world.nextId + 1
         world.created = world.created + 1
+        world.lastSpec = spec
         local id = { hash = world.nextId }
         local kind = spec.tags[2] == "NCM_VEH" and "vehicle" or "npc"
         local e = fakeEntity(id, kind, spec.recordID.value)
@@ -258,6 +259,17 @@ Game = obj({
     GetLocalizedTextByKey = function(k) return "Item " .. tostring(k) end,
     GetSettingsSystem = function() return fakeSettings end,
     NameToString = function(n) return tostring(n) end,
+    GetAINavigationSystem = function()
+        if BARE then error("no such function: GetAINavigationSystem") end
+        return obj({
+            GetNearestNavmeshPointBelowOnlyHumanNavmesh = function(_, probe, radius, spheres)
+                assert(probe ~= nil and type(radius) == "number" and type(spheres) == "number", "navmesh query args")
+                world.groundQueries = (world.groundQueries or 0) + 1
+                if world.noGround then return { x = 0, y = 0, z = 0 } end
+                return { x = 13, y = 21, z = 29.5 }
+            end,
+        }, "nav")
+    end,
     GetDynamicEntitySystem = function() if BARE then error("no such function: GetDynamicEntitySystem") end return des end,
     FindEntityByID = function(id)
         local h = type(id) == "table" and rawget(id, "hash") or nil
@@ -314,10 +326,14 @@ TweakDB = obj({
 
 for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifierType", "gamedataProficiencyType",
                      "gamedataDevelopmentPointType", "telemetryLevelGainReason", "gameGodModeType", "RPGManager",
-                     "ItemID", "Vector4", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet", "TargetTrackingExtension" }) do
+                     "ItemID", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet", "TargetTrackingExtension" }) do
     _G[n] = magic(n)
 end
 TweakDBID = { new = function(s) return { value = tostring(s) } end }
+Vector4 = { new = function(x, y, z, w)
+    assert(type(x) == "number" and type(y) == "number" and type(z) == "number", "Vector4.new needs numbers")
+    return { x = x, y = y, z = z, w = w or 0 }
+end }
 if BARE then setfenv, debug = nil, nil end       -- like a sandbox that strips them
 StatusEffectSystem = obj({ ObjectHasStatusEffectWithTag = function() return false end }, "SES")
 
@@ -617,6 +633,14 @@ do
         end
         check(allLive, "spawned NPCs reach the 'live' state")
         check(companions == 3, "companion mode applied to every spawn (got " .. companions .. ")")
+        check((world.groundQueries or 0) >= 3, "NPC spawns ask the game for walkable ground")
+        world.noGround = true
+        local g0 = world.groundQueries
+        E.Request("npc", "Character.Judy", "Judy"); run(2)
+        check(world.groundQueries >= g0 + 4, "with no ground at the first spot, closer spots are tried")
+        check(E.Count("npc") == 4, "...and the NPC still spawns (next to the player)")
+        world.noGround = false
+        E.Despawn(E.list[#E.list], true); run(0.5)
         check(cfg.recentSpawns[1] and cfg.recentSpawns[1].record == "Character.Judy", "recent spawns remembered")
 
         -- limits: far more requests than allowed
@@ -709,6 +733,16 @@ do
     check(Console.Execute("return player() ~= nil") == true and Console.output[#Console.output].text == "true", "console: player() shortcut")
     check(Console.Execute("return someUndefinedGlobal") == true, "console: unknown globals are nil, not an error")
     check(Console.Execute("   ") == false, "console: empty code is ignored")
+    if not BARE then
+        local E2 = M("modules/entities")
+        cfg.values.spawnLimitNpc, cfg.values.spawnLimitVehicle = 12, 6     -- room for one more of each
+        local q0 = #E2.queue
+        check(Console.Execute("Character.Judy") == true and #E2.queue == q0 + 1, "console: a bare record name spawns it")
+        check(Console.Execute(" Vehicle.v_fake_1 ") == true and E2.queue[#E2.queue].kind == "vehicle", "console: a bare vehicle record spawns a vehicle")
+        E2.queue = {}
+    end
+    check(Console.Execute("Character.Missing_Record") == false, "console: an unknown bare name is still an ordinary Lua error")
+    check(Console.Execute("math.pi") == true, "console: a real Lua value with a dot is not mistaken for a record")
     if Console.HasGuard() then
         local t0 = os.clock()
         check(Console.Execute("while true do end") == false, "console: endless loop is stopped")

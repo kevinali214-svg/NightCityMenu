@@ -90,6 +90,25 @@ function Console.Execute(code)
         return false
     end
 
+    -- A bare record name ("Character.Judy", "Vehicle.v_sport2_quadra_type66") is not Lua, but what
+    -- is meant is obvious: spawn it.
+    local record = code:match("^%s*([%a_][%w_]*%.[%w_]+)%s*$")
+    if record then
+        local prefix = record:match("^([%a_][%w_]*)%.")
+        local okGlobal, value = pcall(function() return (_G or {})[prefix] end)
+        local isLuaValue = okGlobal and value ~= nil
+        local okRecord, found = pcall(function() return TweakDB:GetRecord(record) end)
+        if not isLuaValue and okRecord and found ~= nil then
+            local kind = string.lower(prefix):find("vehicle", 1, true) and "vehicle" or "npc"
+            if E.Request(kind, record, record, {}, 1) then
+                emit("out", "Spawning " .. record .. "  (same as: spawn(\"" .. record .. "\"" .. (kind == "vehicle" and ", 1, \"vehicle\"" or "") .. "))")
+                return true
+            end
+            emit("error", "Could not queue the spawn (see the message on screen).")
+            return false
+        end
+    end
+
     -- Like a calculator: "1 + 1" works without writing "return".
     local fn, err = loadstring(PRELUDE .. "return " .. code, "=console")
     if not fn then fn, err = loadstring(PRELUDE .. code, "=console") end
