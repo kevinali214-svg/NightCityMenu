@@ -1547,6 +1547,43 @@ if not CHAOS then
     end
     cfg.values.shopDiscount = 50
 
+    -- Compass: bearings and turns; compass, markers and the threat counter draw together
+    do
+        check(math.abs(VZ.Bearing(0, 1)) < 1e-6 and math.abs(VZ.Bearing(1, 0) - 90) < 1e-6 and math.abs(VZ.Bearing(0, -1) - 180) < 1e-6
+            and math.abs(VZ.Bearing(-1, 0) - 270) < 1e-6, "compass: north is 0, east 90, south 180, west 270")
+        check(VZ.Turn(10, 350) == 20 and VZ.Turn(350, 10) == -20 and VZ.Turn(180, 0) == -180, "compass: the turn to a bearing takes the short way round")
+        if not BARE then
+            table.insert(cfg.locations, { name = "marker test", x = 30, y = 40, z = 5, yaw = 0 })
+            cfg.values.compassLocations = true
+            for _, id in ipairs({ "compass", "locmarkers", "threat" }) do F.Set(id, true, true) end
+            for i = 1, 10 do frame(0.1) end
+            check(F.byId.compass.enabled and F.byId.locmarkers.enabled, "the compass and location markers stay on while they draw")
+            for _, id in ipairs({ "compass", "locmarkers", "threat" }) do F.Set(id, false, true) end
+            cfg.values.compassLocations = false
+            table.remove(cfg.locations)
+        end
+    end
+
+    -- Saved locations travel as text; only usable, new ones come in
+    do
+        local TP = M("modules/pages/teleport")
+        local before = #cfg.locations
+        table.insert(cfg.locations, { name = "share me", x = 10, y = 20, z = 30, yaw = 90 })
+        local shared = TP.ExportLocations()
+        check(type(shared) == "string" and shared:sub(1, 14) == "NCM-LOCATIONS:", "locations: the list exports as marked text")
+        check(TP.ImportLocations(shared) == false, "locations: importing what you already have adds nothing")
+        table.remove(cfg.locations)
+        check(TP.ImportLocations(shared) == 1 and #cfg.locations == before + 1, "locations: only the location that is missing comes back in")
+        local last = cfg.locations[#cfg.locations]
+        check(last.name == "share me" and last.x == 10 and last.z == 30 and last.yaw == 90, "locations: name, position and facing survive the round trip")
+        for i = #cfg.locations, before + 1, -1 do table.remove(cfg.locations, i) end
+        local n = TP.ImportLocations('NCM-LOCATIONS:[{"name":"good","x":1,"y":2,"z":3},{"name":"no coords"},{"x":"a","y":1,"z":1},{"name":"far","x":999999,"y":0,"z":0},{"x":4,"y":5,"z":6}]')
+        check(n == 2 and #cfg.locations == before + 2, "locations: entries without usable coordinates are dropped")
+        check(cfg.locations[#cfg.locations].name:find("Location", 1, true) == 1 and cfg.locations[#cfg.locations].yaw == 0, "locations: a missing name and facing are filled in")
+        check(not TP.ImportLocations("hello") and not TP.ImportLocations("NCM-LOCATIONS:[{") and not TP.ImportLocations(nil), "locations: text that is not a list is refused")
+        for i = #cfg.locations, before + 1, -1 do table.remove(cfg.locations, i) end
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")

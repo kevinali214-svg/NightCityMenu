@@ -859,9 +859,133 @@ local function DrawThreat(dl, v)
     local tw = 0
     pcall(function() tw = ImGui.CalcTextSize(label) end)
     if type(tw) ~= "number" then tw = 0 end
-    local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.085
+    local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.085 + ((Features.byId.compass and Features.byId.compass.enabled) and 28 or 0)
     W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
     Text(dl, x, y, Theme.U32(RED), Theme.U32(BLACK, 0.8), label)
+end
+
+-- Compass and location markers ---------------------------------------------------------------------------------
+
+local function Pin()
+    local ok, pin = pcall(function() return require("modules/pages/teleport").Pin() end)
+    if ok and type(pin) == "table" and type(pin.x) == "number" and type(pin.y) == "number" then return pin end
+    return nil
+end
+
+---Compass bearing of a direction on the map, in degrees: 0 north, 90 east.
+function Visuals.Bearing(dx, dy)
+    return math.deg(math.atan2(dx, dy)) % 360
+end
+
+---How far left (negative) or right of where you look a bearing is, from -180 to 180 degrees.
+function Visuals.Turn(bearing, heading)
+    return (bearing - heading + 180) % 360 - 180
+end
+
+local compass = Features.Define({
+    id = "compass", page = "visuals", group = "Compass",
+    name = "Compass",
+    desc = "A compass strip at the top of the screen, with your map pin and saved locations marked on it.",
+    enable = function() NeedsDrawing("compass", "The compass") end,
+})
+
+local markers = Features.Define({
+    id = "locmarkers", page = "visuals", group = "Location markers",
+    name = "Location markers",
+    desc = "Shows your saved locations and your map pin on screen, with their distance, through walls.",
+    enable = function() NeedsDrawing("locmarkers", "Location markers") end,
+})
+
+local POINTS = { [0] = "N", [45] = "NE", [90] = "E", [135] = "SE", [180] = "S", [225] = "SW", [270] = "W", [315] = "NW" }
+local SPAN = 90             -- degrees shown to each side of where you look
+
+local function DrawCompass(dl, v)
+    local flat = math.sqrt(cam.fx * cam.fx + cam.fy * cam.fy)
+    if flat > 0.05 then heading.x, heading.y = cam.fx / flat, cam.fy / flat end
+    local facing = Visuals.Bearing(heading.x, heading.y)
+    local half = math.min(cam.sw * 0.22, 420)
+    local cx, y = cam.sw / 2, cam.sh * 0.03
+    local white, shadow = Theme.U32(WHITE, 0.9), Theme.U32(BLACK, 0.8)
+
+    W.RectFilled(dl, cx - half - 8, y - 4, cx + half + 8, y + 30, Theme.U32(BLACK, 0.35), 4)
+    for mark = 0, 345, 15 do
+        local turn = Visuals.Turn(mark, facing)
+        if math.abs(turn) <= SPAN then
+            local x = cx + turn / SPAN * half
+            local name = POINTS[mark]
+            Line(dl, x, y, x, y + (name and 9 or 5), Theme.U32(WHITE, name and 0.9 or 0.45), 1)
+            if name and ImGui.ImDrawListAddText then
+                local tw = 0
+                pcall(function() tw = ImGui.CalcTextSize(name) end)
+                if type(tw) ~= "number" then tw = 0 end
+                Text(dl, x - tw / 2, y + 11, (mark == 0) and Theme.U32(RED) or white, shadow, name)
+            end
+        end
+    end
+    Tri(dl, cx, y - 1, cx - 5, y - 8, cx + 5, y - 8, Theme.U32(Theme.current.accent or WHITE))
+
+    local function mark(x, y2, color, label)
+        local turn = Visuals.Turn(Visuals.Bearing(x - cam.x, y2 - cam.y), facing)
+        local clamped = Core.Clamp(turn, -SPAN, SPAN)
+        local px = cx + clamped / SPAN * half
+        local col = Theme.U32(color, math.abs(turn) > SPAN and 0.5 or 1)
+        Line(dl, px, y - 2, px + 5, y + 4, col, 1.5); Line(dl, px + 5, y + 4, px, y + 10, col, 1.5)
+        Line(dl, px, y + 10, px - 5, y + 4, col, 1.5); Line(dl, px - 5, y + 4, px, y - 2, col, 1.5)
+        if label and math.abs(turn) < 8 and ImGui.ImDrawListAddText then
+            local tw = 0
+            pcall(function() tw = ImGui.CalcTextSize(label) end)
+            if type(tw) ~= "number" then tw = 0 end
+            Text(dl, px - tw / 2, y + 32, col, shadow, label)
+        end
+    end
+
+    if v.compassPin then
+        local pin = Pin()
+        if pin then
+            local d = math.sqrt((pin.x - cam.x) ^ 2 + (pin.y - cam.y) ^ 2)
+            mark(pin.x, pin.y, ORANGE, string.format("Map pin  %.0f m", d))
+        end
+    end
+    if v.compassLocations then
+        local shown = 0
+        for _, loc in ipairs(Config.data.locations) do
+            if shown >= 30 then break end
+            local d = math.sqrt((loc.x - cam.x) ^ 2 + (loc.y - cam.y) ^ 2)
+            if d <= v.markerRange then
+                shown = shown + 1
+                mark(loc.x, loc.y, GREEN, string.format("%s  %.0f m", tostring(loc.name), d))
+            end
+        end
+    end
+end
+
+local function DrawMarkers(dl, v)
+    local shadow = Theme.U32(BLACK, 0.8)
+    local function mark(x, y, z, color, name)
+        local d = math.sqrt((x - cam.x) ^ 2 + (y - cam.y) ^ 2 + (z - cam.z) ^ 2)
+        local sx, sy = Project(x, y, z)
+        if not sx or sx < -50 or sx > cam.sw + 50 or sy < -50 or sy > cam.sh + 50 then return end
+        local col = Theme.U32(color)
+        Line(dl, sx, sy - 8, sx + 6, sy, col, 2); Line(dl, sx + 6, sy, sx, sy + 8, col, 2)
+        Line(dl, sx, sy + 8, sx - 6, sy, col, 2); Line(dl, sx - 6, sy, sx, sy - 8, col, 2)
+        if ImGui.ImDrawListAddText then
+            local label = d >= 1000 and string.format("%s  %.1f km", name, d / 1000) or string.format("%s  %.0f m", name, d)
+            Text(dl, sx + 10, sy - 8, col, shadow, label)
+        end
+    end
+    local shown = 0
+    for _, loc in ipairs(Config.data.locations) do
+        if shown >= 30 then break end
+        local dx, dy = loc.x - cam.x, loc.y - cam.y
+        if dx * dx + dy * dy <= v.markerRange * v.markerRange then
+            shown = shown + 1
+            mark(loc.x, loc.y, loc.z + 1, GREEN, tostring(loc.name))
+        end
+    end
+    if v.markerPin then
+        local pin = Pin()
+        if pin then mark(pin.x, pin.y, (type(pin.z) == "number" and pin.z or cam.z) + 1, ORANGE, "Map pin") end
+    end
 end
 
 -- Custom crosshair -------------------------------------------------------------------------------------------
@@ -907,7 +1031,8 @@ end
 function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
-    if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled)
+    if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled
+            or compass.enabled or markers.enabled)
         or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
@@ -948,6 +1073,14 @@ function Visuals.DrawOverlay()
         if targetInfo.enabled and not Core.overlayOpen then
             local fine, err = pcall(DrawTargetInfo, dl)
             if not fine then Core.LogOnce("target info: " .. tostring(err)) end
+        end
+        if markers.enabled and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawMarkers, dl, v)
+            if not fine then Core.LogOnce("location markers: " .. tostring(err)) end
+        end
+        if compass.enabled and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawCompass, dl, v)
+            if not fine then Core.LogOnce("compass: " .. tostring(err)) end
         end
         if threat.enabled then
             local fine, err = pcall(DrawThreat, dl, v)
@@ -1114,6 +1247,18 @@ worldEsp.draw = function()
     Check("Also empty containers##world", "worldEmpty")
     Slider("Range##world", "worldRange", 10, 100, "%d m")
     W.Help(string.format("Containers are yellow, items green, vehicles violet and anything a quest needs orange. The nearest %d are marked.", MAX_WORLD))
+end
+
+compass.draw = function()
+    Check("Show the map pin##compass", "compassPin")
+    Check("Show saved locations##compass", "compassLocations")
+    W.Help("North is red. A marker at the end of the strip is behind you on that side; turn towards it and its name and distance appear. Saved locations use the range set under Location markers.")
+end
+
+markers.draw = function()
+    Slider("Range##markers", "markerRange", 50, 5000, "%d m")
+    Check("Also mark the map pin##markers", "markerPin")
+    W.Help("Save locations on the Teleport page. The nearest 30 within range are marked.")
 end
 
 threat.draw = function()

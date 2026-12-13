@@ -119,6 +119,102 @@ function Teleport.ToLook()
     end)
 end
 
+---The last map pin the menu saw, or nil: { x, y, z }.
+function Teleport.Pin() return travel.pin end
+
+-- Sharing saved locations ---------------------------------------------------------------------------------
+-- The whole list travels as one line of text. It is only ever read as names and coordinates.
+
+local MARK = "NCM-LOCATIONS:"
+Teleport.MAX_LOCATIONS = 200
+local importText = ""
+
+local function Finite(n) return type(n) == "number" and n == n and n > -20000 and n < 20000 end
+
+function Teleport.ExportLocations()
+    local out = {}
+    for _, loc in ipairs(Config.data.locations) do
+        out[#out + 1] = { name = loc.name, x = loc.x, y = loc.y, z = loc.z, yaw = loc.yaw }
+    end
+    if #out == 0 then return nil end
+    local ok, text = pcall(json.encode, out)
+    if not ok or type(text) ~= "string" then return nil end
+    return MARK .. text
+end
+
+---Adds shared locations to the list. Ones already saved (same name, same spot) are skipped.
+---@return integer|false added
+function Teleport.ImportLocations(text)
+    if type(text) ~= "string" then return false end
+    text = text:gsub("^%s+", ""):gsub("%s+$", "")
+    if text:sub(1, #MARK) ~= MARK then
+        Core.Notify("That is not a Night City Menu location list. Paste the whole line, starting with " .. MARK, "warn")
+        return false
+    end
+    local ok, data = pcall(json.decode, text:sub(#MARK + 1))
+    if not ok or type(data) ~= "table" then
+        Core.Notify("That list could not be read. It may have been cut off when it was copied.", "warn")
+        return false
+    end
+    local locs = Config.data.locations
+    local added, skipped = 0, 0
+    for _, item in ipairs(data) do
+        if #locs >= Teleport.MAX_LOCATIONS then break end
+        if type(item) == "table" and Finite(item.x) and Finite(item.y) and Finite(item.z) then
+            local name = type(item.name) == "string" and item.name:gsub("[%c]", ""):gsub("^%s+", ""):gsub("%s+$", "") or ""
+            if name == "" then name = string.format("Location %d", #locs + 1) end
+            name = name:sub(1, 64)
+            local known = false
+            for _, have in ipairs(locs) do
+                if have.name == name and math.abs(have.x - item.x) < 0.5 and math.abs(have.y - item.y) < 0.5 and math.abs(have.z - item.z) < 0.5 then
+                    known = true
+                    break
+                end
+            end
+            if known then
+                skipped = skipped + 1
+            else
+                locs[#locs + 1] = { name = name, x = item.x, y = item.y, z = item.z, yaw = Finite(item.yaw) and item.yaw or 0 }
+                added = added + 1
+            end
+        end
+    end
+    if added == 0 then
+        Core.Notify(skipped > 0 and "You already have every location in that list." or "That list has no usable locations.", "info")
+        return false
+    end
+    Config.Touch()
+    Core.Notify(string.format("%d location%s imported%s.", added, added == 1 and "" or "s",
+        skipped > 0 and string.format(" (%d you already had)", skipped) or ""))
+    return added
+end
+
+local function DrawSharing()
+    local locs = Config.data.locations
+    if ImGui.SetClipboardText and #locs > 0 then
+        if W.Button("Copy all##locs") then
+            local shared = Teleport.ExportLocations()
+            if shared and pcall(ImGui.SetClipboardText, shared) then
+                Core.Notify(string.format("%d location%s copied. Paste the text anywhere to share them.", #locs, #locs == 1 and "" or "s"), "info")
+            else
+                Core.Notify("Could not copy the locations.", "warn")
+            end
+        end
+        W.Tooltip("Copies every saved location as one line of text that someone else can import.")
+        ImGui.SameLine()
+    end
+    ImGui.SetNextItemWidth(220)
+    local pasted, edited = ImGui.InputTextWithHint("##locimport", "Paste shared locations here", importText, 32768)
+    if edited and type(pasted) == "string" then importText = pasted end
+    ImGui.SameLine()
+    W.BeginDisabled(importText == "")
+    if W.Button("Import##locs") then
+        local text = importText
+        Core.Defer("import locations", function() if Teleport.ImportLocations(text) then importText = "" end end)
+    end
+    W.EndDisabled()
+end
+
 local function DrawTravel()
     W.Section("Travel", travel.pin and string.format("pin at %.0f, %.0f, %.0f", travel.pin.x, travel.pin.y, travel.pin.z) or "no map pin yet")
     if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
@@ -215,6 +311,8 @@ local function DrawSaved(now)
         Teleport.SaveHere(ui.name)
         ui.name = ""
     end
+
+    DrawSharing()
 
     if #locs == 0 then
         W.Wrapped("Nothing saved yet. Stand somewhere you like and press \"Save current position\" (or use the hotkey).")

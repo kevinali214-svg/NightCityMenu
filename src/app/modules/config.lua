@@ -87,6 +87,10 @@ local function Defaults()
             regenMultiplier = 5,    -- fast health regeneration: added to the regeneration rate multiplier
             headshotBonus = 2,      -- added to the headshot damage multiplier
             shopDiscount = 50,      -- % off vendor prices
+            compassPin = true,      -- compass: show the map pin
+            compassLocations = false,   -- compass: show saved locations within the marker range
+            markerRange = 500,      -- location markers: metres
+            markerPin = true,       -- location markers: also mark the map pin
             fovValue = 90,          -- custom field of view, degrees
             zoomFov = 20,
             aimTimeScale = 0.4,     -- bullet time while aiming
@@ -136,6 +140,7 @@ local RANGES = {
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
         regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
+        markerRange = { 50, 5000 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
