@@ -5,6 +5,7 @@
 
 local ImGui = require("modules/gui")
 local Core = require("modules/core")
+local Config = require("modules/config")
 local W = require("modules/widgets")
 local E = require("modules/entities")
 
@@ -186,6 +187,77 @@ function Scenes.StepPart(slot)
     if Scenes.playing then Play() else Say(string.format("Actor %s part: %s", slot == 1 and "A" or "B", Scenes.AnimName(slot))) end
 end
 
+---A scene picked at random, never the one already showing.
+function Scenes.Random(roll)
+    if #LIST < 2 then return end
+    local step = 1 + math.floor((roll or math.random()) * (#LIST - 1)) % (#LIST - 1)
+    Scenes.StepScene(step)
+end
+
+-- Saved combinations: a scene and the two parts that turned out to belong together ----------------------------
+
+Scenes.MAX_COMBOS = 30
+
+local function PartNumber(slot)
+    local parts = LIST[Scenes.scene][2]
+    return parts[((Scenes.part[slot] - 1) % #parts) + 1]
+end
+
+---Remembers the scene and parts showing now. Saving the same combination twice keeps one.
+function Scenes.SaveCombo()
+    local list = Config.data.sceneCombos
+    local scene, a, b = LIST[Scenes.scene][1], PartNumber(1), PartNumber(2)
+    for _, c in ipairs(list) do
+        if c.scene == scene and c.a == a and c.b == b then Say("That combination is already saved.") return false end
+    end
+    if #list >= Scenes.MAX_COMBOS then Say("The list is full: delete a combination first.", "warn") return false end
+    list[#list + 1] = { name = string.format("%s  (A %d, B %d)", scene, a, b), scene = scene, a = a, b = b }
+    Config.Touch()
+    Say("Combination saved.")
+    return true
+end
+
+---Shows a saved combination, and plays it straight away when a scene is running.
+function Scenes.ApplyCombo(index)
+    local c = Config.data.sceneCombos[index]
+    if type(c) ~= "table" then return false end
+    for i, scene in ipairs(LIST) do
+        if scene[1] == c.scene then
+            local ia, ib
+            for j, part in ipairs(scene[2]) do
+                if part == c.a then ia = j end
+                if part == c.b then ib = j end
+            end
+            if ia and ib then
+                Scenes.scene, Scenes.part = i, { ia, ib }
+                if Scenes.playing then Play() else Say("Combination: " .. tostring(c.name)) end
+                return true
+            end
+        end
+    end
+    Say("That combination no longer matches the scene list.", "warn")
+    return false
+end
+
+function Scenes.DeleteCombo(index)
+    if Config.data.sceneCombos[index] == nil then return false end
+    table.remove(Config.data.sceneCombos, index)
+    Config.Touch()
+    return true
+end
+
+---NPCs the Spawner made that are in the world right now: { entry, ent }.
+function Scenes.SpawnedActors()
+    local list = {}
+    for _, e in ipairs(E.list) do
+        if e.kind == "npc" and #list < 12 then
+            local ent = E.Resolve(e.id)
+            if ent then list[#list + 1] = { entry = e, ent = ent } end
+        end
+    end
+    return list
+end
+
 function Scenes.Swap()
     local again = Scenes.playing or Scenes.pending ~= nil
     Scenes.Stop(true)
@@ -237,17 +309,47 @@ function Scenes.Draw()
         end
     end
     W.Help("Only NPCs with the average adult male or female body can be picked. Child NPCs are always refused.")
+    local spawned = Scenes.SpawnedActors()
+    if #spawned > 0 then
+        W.Dim("Or use an NPC you spawned:")
+        for i, s in ipairs(spawned) do
+            ImGui.PushID("spawned" .. i)
+            if ImGui.SmallButton("A") then local id = s.entry.id; Core.Defer("scene actor", function() Scenes.SetActor(1, E.Resolve(id)) end) end
+            ImGui.SameLine()
+            if ImGui.SmallButton("B") then local id = s.entry.id; Core.Defer("scene actor", function() Scenes.SetActor(2, E.Resolve(id)) end) end
+            ImGui.SameLine()
+            ImGui.Text(tostring(s.entry.label or "NPC"))
+            ImGui.PopID()
+        end
+    end
 
     W.Section("Scene", string.format("%d of %d", Scenes.scene, #LIST))
     W.KeyValue("Scene", LIST[Scenes.scene][1])
     if W.Button("< Previous##scene") then Core.Defer("scene step", function() Scenes.StepScene(-1) end) end
     ImGui.SameLine()
     if W.Button("Next >##scene") then Core.Defer("scene step", function() Scenes.StepScene(1) end) end
+    ImGui.SameLine()
+    if W.Button("Random##scene") then Core.Defer("scene step", function() Scenes.Random() end) end
     for slot = 1, 2 do
         W.KeyValue(slot == 1 and "A plays" or "B plays", Scenes.AnimName(slot))
         if W.Button("Next part##part" .. slot) then Core.Defer("scene part", function() Scenes.StepPart(slot) end) end
     end
     W.Help("Which two parts belong together differs per scene. If the actors do not line up, step each actor's part until they do.")
+
+    W.Section("Saved combinations", string.format("%d of %d", #Config.data.sceneCombos, Scenes.MAX_COMBOS))
+    if W.Button("Save this combination") then Scenes.SaveCombo() end
+    W.Help("When the two actors line up, save the scene and parts here so you can get back to them with one click.")
+    local remove
+    for i, c in ipairs(Config.data.sceneCombos) do
+        ImGui.PushID("combo" .. i)
+        if ImGui.SmallButton("Use") then local index = i; Core.Defer("scene combo", function() Scenes.ApplyCombo(index) end) end
+        ImGui.SameLine()
+        if ImGui.SmallButton("Delete") then remove = i end
+        ImGui.SameLine()
+        ImGui.Text(tostring(c.name))
+        ImGui.PopID()
+    end
+    if remove then Scenes.DeleteCombo(remove) end
 
     W.Section("Play")
     local active = Scenes.playing or Scenes.pending ~= nil

@@ -141,6 +141,7 @@ local function Defaults()
         weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
         pinned = {},                -- [featureId] = true: toggles shown in Favourites on the Player page
         recentItems = {},           -- { id, name, qty }, newest first
+        sceneCombos = {},           -- Scenes page: saved combinations { name, scene, a, b }
         kits = {},                  -- item kits: { name, items = { { id, name, qty } } }
         profiles = {},              -- { name, features = { id = true }, values = { key = number|boolean } }
     }
@@ -183,7 +184,7 @@ local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount =
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)
-    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems", "kits" }) do
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems", "kits", "sceneCombos" }) do
         if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
     for _, section in ipairs({ "settings", "values" }) do

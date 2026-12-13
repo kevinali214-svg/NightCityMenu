@@ -1,3 +1,4 @@
+local GLOBALS = _G    -- kept for the mock itself; app code gets no _G, as in the game
 -- Mock Cyber Engine Tweaks environment for running Night City Menu outside the game.
 -- Usage (from a copy of the mod folder):  luajit mockcet.lua <modDir>
 local modDir = arg[1] or "."
@@ -436,7 +437,7 @@ for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifi
                      "EPriority", "AdjustTransformWithDurations", "PSMPostponedParameterScriptable", "Quaternion",
                      "WorldTransform", "gamePSMUpperBodyStates", "gamestateMachineParameterAspect",
                      "ItemModificationSystem", "InstallItemPart", "SwapItemPart", "RemoveItemPart" }) do
-    _G[n] = magic(n)
+    GLOBALS[n] = magic(n)
 end
 TweakDBID = { new = function(s) return { value = tostring(s) } end }
 Vector4 = { new = function(x, y, z, w)
@@ -444,6 +445,7 @@ Vector4 = { new = function(x, y, z, w)
     return { x = x, y = y, z = z, w = w or 0 }
 end }
 if BARE then setfenv, debug = nil, nil end       -- like a sandbox that strips them
+_G = nil                                         -- the game's sandbox has no _G either
 StatusEffectSystem = obj({ ObjectHasStatusEffectWithTag = function() return false end }, "SES")
 
 -- CET globals ------------------------------------------------------------------------------------------
@@ -1910,7 +1912,7 @@ if not CHAOS then
         check(SC.AnimName(1) ~= SC.AnimName(2), "scenes: the two actors start on different parts")
 
         -- With the spawner and the entities in place, the whole run: start, step, swap, stop.
-        local realFind, realSpawner = Game.FindEntityByID, rawget(_G, "exEntitySpawner")
+        local realFind, realSpawner = Game.FindEntityByID, rawget(GLOBALS, "exEntitySpawner")
         local devices = {}
         Game.FindEntityByID = function(id)
             if id == idA then return a elseif id == idB then return b end
@@ -1918,7 +1920,7 @@ if not CHAOS then
             return realFind(id)
         end
         check(SC.Available() == (realSpawner ~= nil), "scenes: availability follows the spawner")
-        rawset(_G, "exEntitySpawner", {
+        rawset(GLOBALS, "exEntitySpawner", {
             Spawn = function(path)
                 assert(type(path) == "string" and path:find("workspot_anim", 1, true), "device path")
                 spawnedDevices = spawnedDevices + 1
@@ -1958,9 +1960,27 @@ if not CHAOS then
             frame(0.1)
             check(not SC.playing, "scenes: a despawned actor ends the scene")
         end
+        -- Saved combinations and the random scene
+        if not CHAOS then
+            cfg.sceneCombos = {}
+            SC.scene, SC.part = 2, { 2, 1 }
+            check(SC.SaveCombo() == true and #cfg.sceneCombos == 1 and cfg.sceneCombos[1].a == 10 and cfg.sceneCombos[1].b == 5, "scenes: a combination is saved with its part numbers")
+            check(SC.SaveCombo() == false and #cfg.sceneCombos == 1, "scenes: the same combination is not saved twice")
+            SC.scene, SC.part = 1, { 1, 2 }
+            check(SC.ApplyCombo(1) == true and SC.scene == 2 and SC.AnimName(1) == "sex_02_5s_f_anim_sn10" and SC.AnimName(2) == "sex_02_5s_f_anim_sn5", "scenes: a saved combination is restored exactly")
+            cfg.sceneCombos[2] = { name = "old", scene = "gone", a = 1, b = 2 }
+            check(SC.ApplyCombo(2) == false and SC.ApplyCombo(9) == false, "scenes: a combination that no longer exists is refused")
+            check(SC.DeleteCombo(2) == true and SC.DeleteCombo(1) == true and #cfg.sceneCombos == 0, "scenes: combinations can be deleted")
+            for _, roll in ipairs({ 0, 0.5, 0.999 }) do
+                local before = SC.scene
+                SC.Random(roll)
+                check(SC.scene ~= before and SC.scene >= 1 and SC.scene <= #SC.LIST, "scenes: a random scene is always a different one")
+            end
+            check(type(SC.SpawnedActors()) == "table", "scenes: spawned NPCs can be listed")
+        end
         SC.Stop(true)
         Game.FindEntityByID, Game.GetWorkspotSystem = realFind, realWorkspots
-        rawset(_G, "exEntitySpawner", realSpawner)
+        rawset(GLOBALS, "exEntitySpawner", realSpawner)
         SC.actor, SC.name, SC.scene, SC.part = { nil, nil }, { "-", "-" }, 1, { 1, 2 }
         check(SC.Start() == false, "scenes: nothing starts without Appearance Menu Mod's spawner or actors")
     end
