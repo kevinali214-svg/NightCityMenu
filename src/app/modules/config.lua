@@ -84,6 +84,9 @@ local function Defaults()
             crossThickness = 2,
             crossColor = 1,
             autoHealAt = 40,        -- auto heal: below this % of health
+            regenMultiplier = 5,    -- fast health regeneration: added to the regeneration rate multiplier
+            headshotBonus = 2,      -- added to the headshot damage multiplier
+            shopDiscount = 50,      -- % off vendor prices
             fovValue = 90,          -- custom field of view, degrees
             zoomFov = 20,
             aimTimeScale = 0.4,     -- bullet time while aiming
@@ -132,6 +135,7 @@ local RANGES = {
         radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
+        regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }

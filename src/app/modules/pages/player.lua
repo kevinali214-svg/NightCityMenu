@@ -158,6 +158,32 @@ autoheal.draw = function()
     if used and type(v) == "number" then values.autoHealAt = v; Config.Touch() end
 end
 
+ModifierFeature({
+    id = "immunity", page = "player", group = "Survival",
+    name = "Status immunity",
+    desc = "Burning, poison, shock, bleeding, blinding, EMP, stun, knockdown and exhaustion no longer affect you.",
+    modifiers = function()
+        local list = {}
+        for _, stat in ipairs({ "BurningImmunity", "PoisonImmunity", "ElectrocuteImmunity", "BleedingImmunity", "BlindImmunity",
+                                "EMPImmunity", "StunImmunity", "KnockdownImmunity", "ExhaustionImmunity" }) do
+            list[#list + 1] = { stat, "Additive", 1 }
+        end
+        return list
+    end,
+})
+
+local regen = ModifierFeature({
+    id = "regen", page = "player", group = "Survival",
+    name = "Fast health regeneration",
+    desc = "Your health grows back on its own, in and out of combat, several times faster than normal.",
+    modifiers = function()
+        local m = Config.data.values.regenMultiplier
+        return { { "HealthInCombatRegenEnabled", "Additive", 1 }, { "HealthOutOfCombatRegenEnabled", "Additive", 1 },
+                 { "HealthGeneralRegenRateMult", "Additive", m } }
+    end,
+})
+regen.draw = function() Player.TuneSlider(regen, "Speed##regen", "regenMultiplier", 1, 50, "+%.0fx") end
+
 -- Camera --------------------------------------------------------------------------------------------
 -- Field of view and zoom share one camera: zoom wins while it is on, and the game's own value comes
 -- back when both are off.

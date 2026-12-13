@@ -216,6 +216,26 @@ xp.draw = function()
 end
 local function DrawExperience() end
 
+-- Shops & crafting -------------------------------------------------------------------------------------------
+
+local discount = PlayerPage.ModifierFeature({
+    id = "discount", page = "progression", group = "Shops & crafting",
+    name = "Shop discount",
+    desc = "Everything vendors sell costs you less.",
+    modifiers = function() return { { "VendorBuyPriceDiscount", "Additive", Config.data.values.shopDiscount / 100 } } end,
+})
+discount.draw = function()
+    PlayerPage.TuneSlider(discount, "Discount##shop", "shopDiscount", 5, 100, "%.0f%%")
+    W.Help("Open the shop again after changing this: prices are worked out when a shop opens.")
+end
+
+PlayerPage.ModifierFeature({
+    id = "freecraft", page = "progression", group = "Shops & crafting",
+    name = "Free crafting and upgrades",
+    desc = "Crafting and upgrading items uses no components.",
+    modifiers = function() return { { "CraftingCostReduction", "Additive", 1 }, { "UpgradingCostReduction", "Additive", 1 } } end,
+})
+
 -- Quest facts ----------------------------------------------------------------------------------------------
 -- Facts are the named numbers the game's quests keep their state in.
 

@@ -22,6 +22,8 @@ local Features = {
 }
 
 function Features.Define(f)
+    -- Two toggles with one id would share a hotkey and a saved state; the test run stops on this.
+    if Features.byId[f.id] then error("duplicate feature id: " .. tostring(f.id)) end
     f.enabled = false
     f.page = f.page or "misc"
     f.group = f.group or "General"

@@ -268,6 +268,14 @@ Player.ModifierFeature({
     modifiers = function() return { { "CritChance", "Additive", 100 } } end,
 })
 
+local headshot = Player.ModifierFeature({
+    id = "headshot", page = "combat", group = "Damage",
+    name = "Headshot damage",
+    desc = "Adds to the damage multiplier of your headshots.",
+    modifiers = function() return { { "HeadshotDamageMultiplier", "Additive", Config.data.values.headshotBonus } } end,
+})
+headshot.draw = function() Player.TuneSlider(headshot, "Bonus##headshot", "headshotBonus", 0.5, 20, "+%.1fx") end
+
 Features.Define({
     id = "onehit", page = "combat", group = "Damage",
     name = "One-hit kills",

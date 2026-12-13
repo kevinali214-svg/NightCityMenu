@@ -1533,6 +1533,20 @@ if not CHAOS then
         end
     end
 
+    -- Stat toggles from this batch switch on and off cleanly
+    for _, id in ipairs({ "immunity", "regen", "headshot", "discount", "freecraft" }) do
+        F.Set(id, true, true)
+        check(F.byId[id].enabled, id .. " switches on")
+    end
+    for i = 1, 4 do frame(0.1) end
+    cfg.values.shopDiscount = 100
+    F.byId.discount.rebuild()
+    for _, id in ipairs({ "immunity", "regen", "headshot", "discount", "freecraft" }) do
+        F.Set(id, false, true)
+        check(not F.byId[id].enabled, id .. " switches off")
+    end
+    cfg.values.shopDiscount = 50
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")
