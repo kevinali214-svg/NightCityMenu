@@ -547,8 +547,20 @@ local function DrawNpc(dl, npc, entry, v, skeleton)
 
     if v.espLines then Line(dl, cam.sw / 2, cam.sh, bx, by, Theme.U32(color, 0.6), 1) end
     if v.espBoxes then
-        W.Rect(dl, x1 - 1, ty - 1, x2 + 1, by + 1, shadow)
-        W.Rect(dl, x1, ty, x2, by, col)
+        if v.espBoxStyle == 2 then
+            -- Corners only: the same box with the middle of each side left out.
+            local lx, ly = w * 0.28, h * 0.2
+            for pass = 1, 2 do
+                local c, t = pass == 1 and shadow or col, pass == 1 and 3 or 1.5
+                Line(dl, x1, ty, x1 + lx, ty, c, t); Line(dl, x1, ty, x1, ty + ly, c, t)
+                Line(dl, x2, ty, x2 - lx, ty, c, t); Line(dl, x2, ty, x2, ty + ly, c, t)
+                Line(dl, x1, by, x1 + lx, by, c, t); Line(dl, x1, by, x1, by - ly, c, t)
+                Line(dl, x2, by, x2 - lx, by, c, t); Line(dl, x2, by, x2, by - ly, c, t)
+            end
+        else
+            W.Rect(dl, x1 - 1, ty - 1, x2 + 1, by + 1, shadow)
+            W.Rect(dl, x1, ty, x2, by, col)
+        end
     end
     if v.espHealth and entry.health then
         local barX = x1 - 6
@@ -1010,6 +1022,170 @@ local function DrawMarkers(dl, v)
     end
 end
 
+-- Hits: markers, damage numbers and statistics ------------------------------------------------------------------
+-- The game's damage code only leaves a note here (Player.AddHitListener). Everything else happens later.
+
+local hits = {
+    queue = {}, numbers = {}, watch = {}, counted = {}, countedN = 0, recent = {},
+    markAt = -math.huge, killAt = -math.huge, stamp = nil,
+    stats = { hits = 0, damage = 0, kills = 0, best = 0, since = 0 },
+}
+Visuals.hits = hits
+local hitMarker, damageNumbers, combatStats
+
+local function WantsHits()
+    return (hitMarker and hitMarker.enabled) or (damageNumbers and damageNumbers.enabled) or (combatStats and combatStats.enabled)
+end
+
+---Notes one hit. `id`/`key` may be nil for something that is not an entity.
+function Visuals.OnHit(damage, id, key, x, y, z)
+    if not WantsHits() then return end
+    if type(damage) ~= "number" or damage ~= damage or damage < 0 then damage = 0 end
+    if #hits.queue >= 64 then table.remove(hits.queue, 1) end
+    hits.queue[#hits.queue + 1] = { damage = damage, id = id, key = key, x = x, y = y, z = z }
+end
+
+function Visuals.ResetStats()
+    local s = hits.stats
+    s.hits, s.damage, s.kills, s.best, s.since = 0, 0, 0, 0, Core.time
+    hits.recent = {}
+end
+
+---Big numbers the way a HUD shows them: 950, 12.3k, 1.2M.
+function Visuals.Short(n)
+    if n >= 1e9 then return string.format("%.1fB", n / 1e9) end
+    if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+    if n >= 1e4 then return string.format("%.1fk", n / 1e3) end
+    return string.format("%.0f", n)
+end
+
+---Damage per second over the last five seconds.
+function Visuals.Dps()
+    local sum = 0
+    for _, r in ipairs(hits.recent) do
+        if Core.time - r.at <= 5 then sum = sum + r.damage end
+    end
+    return sum / 5
+end
+
+local function ProcessHits()
+    if hits.stamp == Core.time then return end        -- three toggles share this; once per update is enough
+    hits.stamp = Core.time
+    local s = hits.stats
+    for _, h in ipairs(hits.queue) do
+        s.hits, s.damage = s.hits + 1, s.damage + h.damage
+        if h.damage > s.best then s.best = h.damage end
+        hits.markAt = Core.time
+        hits.recent[#hits.recent + 1] = { at = Core.time, damage = h.damage }
+        if h.x and h.damage > 0 then
+            if #hits.numbers >= 24 then table.remove(hits.numbers, 1) end
+            hits.numbers[#hits.numbers + 1] = { x = h.x, y = h.y, z = h.z, text = Visuals.Short(h.damage), born = Core.time,
+                                                drift = (#hits.numbers % 5 - 2) * 9 }
+        end
+        if h.key and not hits.counted[h.key] then hits.watch[h.key] = { id = h.id, till = Core.time + 2 } end
+    end
+    hits.queue = {}
+    while hits.recent[1] and Core.time - hits.recent[1].at > 5 do table.remove(hits.recent, 1) end
+    for i = #hits.numbers, 1, -1 do
+        if Core.time - hits.numbers[i].born > 1 then table.remove(hits.numbers, i) end
+    end
+    -- Did something we hit die? Each one counts once.
+    for key, w in pairs(hits.watch) do
+        local ent = E.Resolve(w.id)
+        if ent and E.IsNPC(ent) and not Alive(ent) then
+            if hits.countedN > 500 then hits.counted, hits.countedN = {}, 0 end
+            hits.counted[key], hits.countedN = true, hits.countedN + 1
+            s.kills = s.kills + 1
+            hits.killAt = Core.time
+            hits.watch[key] = nil
+        elseif not ent or Core.time > w.till then
+            hits.watch[key] = nil
+        end
+    end
+end
+
+local function HitFeature(def)
+    def.page = "visuals"
+    def.init = function() require("modules/pages/player").InstallDamageHook() end
+    def.update = function() Core.TryQuiet("hits", ProcessHits) end
+    local needs, id = def.needs, def.id
+    def.enable = function() NeedsDrawing(id, needs) end
+    return Features.Define(def)
+end
+
+hitMarker = HitFeature({
+    id = "hitmarker", group = "Hits", needs = "The hit marker",
+    name = "Hit marker",
+    desc = "Flashes a cross around your crosshair when one of your hits lands, in red when it kills.",
+})
+damageNumbers = HitFeature({
+    id = "dmgnumbers", group = "Hits", needs = "Damage numbers",
+    name = "Damage numbers",
+    desc = "Shows the damage of each of your hits floating up from what you hit.",
+})
+combatStats = HitFeature({
+    id = "combatstats", group = "Hits", needs = "Combat statistics",
+    name = "Combat statistics",
+    desc = "Counts your hits, damage and kills, and shows your damage per second at the bottom of the screen.",
+})
+
+require("modules/pages/player").AddHitListener(function(hitEvent, target)
+    if not WantsHits() then return end
+    local damage = 0
+    for _, value in ipairs(hitEvent.attackComputed:GetAttackValues()) do
+        if type(value) == "number" then damage = damage + value end
+    end
+    local id, key, x, y, z
+    pcall(function()
+        id = target:GetEntityID()
+        key = E.Key(id)
+        local p = target:GetWorldPosition()
+        x, y, z = p.x, p.y, p.z + 1.5
+    end)
+    Visuals.OnHit(damage, id, key, x, y, z)
+end)
+
+local function DrawHits(dl)
+    local shadow = Theme.U32(BLACK, 0.8)
+    if hitMarker.enabled then
+        local age, killAge = Core.time - hits.markAt, Core.time - hits.killAt
+        local kill = killAge >= 0 and killAge < 0.45
+        local life = kill and 0.45 or 0.25
+        local shown = kill and killAge or age
+        if shown >= 0 and shown < life then
+            local alpha = 1 - shown / life
+            local cx, cy = cam.sw / 2, cam.sh / 2
+            local near, far = kill and 9 or 7, kill and 20 or 15
+            local col = Theme.U32(kill and RED or WHITE, alpha)
+            for _, d in ipairs({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+                Line(dl, cx + d[1] * near, cy + d[2] * near, cx + d[1] * far, cy + d[2] * far, Theme.U32(BLACK, alpha * 0.7), 4)
+                Line(dl, cx + d[1] * near, cy + d[2] * near, cx + d[1] * far, cy + d[2] * far, col, 2)
+            end
+        end
+    end
+    if damageNumbers.enabled and ImGui.ImDrawListAddText then
+        for _, n in ipairs(hits.numbers) do
+            local age = Core.time - n.born
+            local sx, sy = Project(n.x, n.y, n.z)
+            if sx and age >= 0 and age <= 1 then
+                local alpha = age < 0.6 and 1 or (1 - (age - 0.6) / 0.4)
+                Text(dl, sx + n.drift, sy - age * 46, Theme.U32(YELLOW, alpha), Theme.U32(BLACK, alpha * 0.8), n.text)
+            end
+        end
+    end
+    if combatStats.enabled and ImGui.ImDrawListAddText then
+        local s = hits.stats
+        local label = string.format("Hits %d  ·  Damage %s  ·  Kills %d  ·  Best %s  ·  %s / s", s.hits, Visuals.Short(s.damage), s.kills,
+            Visuals.Short(s.best), Visuals.Short(Visuals.Dps()))
+        local tw = 0
+        pcall(function() tw = ImGui.CalcTextSize(label) end)
+        if type(tw) ~= "number" then tw = 0 end
+        local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.93
+        W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
+        Text(dl, x, y, Theme.U32(WHITE, 0.95), shadow, label)
+    end
+end
+
 -- Custom crosshair -------------------------------------------------------------------------------------------
 
 Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
@@ -1054,7 +1230,7 @@ function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
     if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled
-            or compass.enabled or markers.enabled)
+            or compass.enabled or markers.enabled or WantsHits())
         or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
@@ -1112,7 +1288,11 @@ function Visuals.DrawOverlay()
             local fine, err = pcall(DrawRadar, dl, v)
             if not fine then Core.LogOnce("radar: " .. tostring(err)) end
         end
-        if crosshair.enabled and ImGui.ImDrawListAddLine then
+        if WantsHits() and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawHits, dl)
+            if not fine then Core.LogOnce("hits: " .. tostring(err)) end
+        end
+        if crosshair.enabled and ImGui.ImDrawListAddLine and not (v.crossHideAds and Core.IsAiming(player)) then
             local fine, err = pcall(DrawCrosshair, dl, v)
             if not fine then Core.LogOnce("crosshair: " .. tostring(err)) end
         end
@@ -1258,6 +1438,7 @@ esp.draw = function()
         if i % 2 == 0 then ImGui.SameLine(half) end
         Check(c[1], c[2])
     end
+    Combo("Box style##esp", "espBoxStyle", { "Full box", "Corners only" })
     Check("Colour by line of sight##esp", "espSight")
     W.Help("With colour by line of sight, enemies you cannot see from where you stand are orange instead of red.")
     W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
@@ -1272,6 +1453,16 @@ worldEsp.draw = function()
     Check("Also empty containers##world", "worldEmpty")
     Slider("Range##world", "worldRange", 10, 100, "%d m")
     W.Help(string.format("Containers are yellow, items green, vehicles violet and anything a quest needs orange. The nearest %d are marked.", MAX_WORLD))
+end
+
+combatStats.draw = function()
+    local s = hits.stats
+    W.KeyValue("Hits", tostring(s.hits))
+    W.KeyValue("Damage", Visuals.Short(s.damage))
+    W.KeyValue("Kills", tostring(s.kills))
+    W.KeyValue("Best hit", Visuals.Short(s.best))
+    if W.Button("Reset##combatstats") then Visuals.ResetStats() end
+    W.Help("Damage is what your hits were worth before the target's armour, and includes the menu's own damage multipliers. Counting starts when one of the three Hits toggles is on.")
 end
 
 compass.draw = function()
@@ -1307,6 +1498,7 @@ crosshair.draw = function()
     Combo("Colour##cross", "crossColor", labels)
     Slider("Size##cross", "crossSize", 1, 60, "%d px")
     Slider("Thickness##cross", "crossThickness", 1, 6, "%d px")
+    Check("Hide while aiming down sights##cross", "crossHideAds")
     W.Help("Hidden with the rest of the overlay while the game is paused or in a menu.")
 end
 

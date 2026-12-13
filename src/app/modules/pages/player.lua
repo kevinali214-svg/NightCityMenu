@@ -11,6 +11,14 @@ local REASON = "NightCityMenu"
 
 -- Shared damage hook: one observer serves invulnerability and the damage multiplier.
 local damageHookInstalled = false
+Player.hitListeners = {}
+
+---Calls fn(hitEvent, target) for every hit the player lands. It runs inside the game's damage code:
+---only take notes there, and act on them in the next update.
+function Player.AddHitListener(fn)
+    table.insert(Player.hitListeners, fn)
+end
+
 function Player.InstallDamageHook()
     if damageHookInstalled then return end
     damageHookInstalled = true
@@ -39,6 +47,8 @@ function Player.InstallDamageHook()
             end
             -- Bullet effects (Combat page). Only notes the hit; the effect itself runs on the next update.
             if Player.onPlayerHit then Player.onPlayerHit(hitEvent, target) end
+            -- Others that want to know about the player's hits (hit markers, damage numbers, statistics).
+            for _, listener in ipairs(Player.hitListeners) do pcall(listener, hitEvent, target) end
         end)
     end)
 end

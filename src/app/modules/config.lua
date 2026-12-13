@@ -94,6 +94,8 @@ local function Defaults()
             lastStandAt = 25,       -- last stand: below this % of health
             lastStandScale = 0.3,   -- last stand: world speed
             weatherMinutes = 10,    -- random weather: minutes between changes
+            espBoxStyle = 1,        -- 1 full box, 2 corners only
+            crossHideAds = false,   -- custom crosshair: hidden while aiming down sights
             compassPin = true,      -- compass: show the map pin
             compassLocations = false,   -- compass: show saved locations within the marker range
             markerRange = 500,      -- location markers: metres
@@ -149,12 +151,13 @@ local RANGES = {
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
         regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
-        markerRange = { 50, 5000 }, weatherMinutes = { 1, 60 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
+        markerRange = { 50, 5000 }, espBoxStyle = { 1, 2 }, weatherMinutes = { 1, 60 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,
-                radarCorner = true, radarWho = true, crossStyle = true, crossColor = true, aimPriority = true }
+                radarCorner = true, radarWho = true, crossStyle = true, crossColor = true, aimPriority = true,
+                espBoxStyle = true }
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)

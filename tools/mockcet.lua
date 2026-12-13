@@ -1148,6 +1148,31 @@ if not CHAOS then
     check(world.statuses == s0 + 1 and world.lastStatus == "BaseStatusEffect.Electrocuted", "status bullet effect applied on the next update")
     hook((hit("Ranged", npc))); frame(0.02)
     check(world.statuses == s0 + 1, "bullet effects are rate limited")
+
+    -- Hits: nothing is noted while the toggles are off; then hits, damage and the best hit are counted
+    do
+        local VH = M("modules/pages/visuals")
+        VH.ResetStats()
+        hook((hit("Ranged", npc))); frame(0.02)
+        check(VH.hits.stats.hits == 0, "hits: nothing is counted while the hit toggles are off")
+        if not BARE then
+            for _, id in ipairs({ "hitmarker", "dmgnumbers", "combatstats" }) do F.Set(id, true, true) end
+            hook((hit("Ranged", npc))); hook((hit("Ranged", npc)))
+            check(VH.hits.stats.hits == 0 and #VH.hits.queue == 2, "hits: the damage code only leaves a note")
+            frame(0.02)
+            check(VH.hits.stats.hits == 2 and VH.hits.stats.damage == 20 and VH.hits.stats.best == 10, "hits: hits, damage and the best hit are counted on the next update")
+            check(#VH.hits.numbers == 2 and VH.hits.numbers[1].text == "10", "hits: each hit gets a damage number")
+            check(VH.Dps() == 4, "hits: damage per second covers the last five seconds")
+            VH.OnHit(0 / 0, nil, nil); VH.OnHit(-5, nil, nil); VH.OnHit("x", nil, nil); frame(0.02)
+            check(VH.hits.stats.hits == 5 and VH.hits.stats.damage == 20, "hits: a damage value that is not a usable number counts as 0")
+            for i = 1, 30 do frame(0.1) end
+            check(#VH.hits.numbers == 0, "hits: damage numbers fade away")
+            VH.ResetStats()
+            check(VH.hits.stats.hits == 0 and VH.Dps() == 0, "hits: Reset clears the statistics")
+            for _, id in ipairs({ "hitmarker", "dmgnumbers", "combatstats" }) do F.Set(id, false, true) end
+        end
+        check(VH.Short(950) == "950" and VH.Short(12345) == "12.3k" and VH.Short(1200000) == "1.2M", "hits: big numbers are shortened")
+    end
     frame(0.3)
     hook((hit("Explosion", npc))); frame(0.02)
     check(world.statuses == s0 + 1, "explosion damage does not trigger another effect")
@@ -1623,6 +1648,7 @@ if not CHAOS then
         check(WD3.lastStand.on == false, "last stand: switching it off always ends the slow motion")
         if not BARE then
             cfg.values.espSight, cfg.values.aimMode = true, 2
+            cfg.values.espBoxStyle, cfg.values.crossHideAds = 2, true
             for _, id in ipairs({ "aimbot", "esp", "radar", "worldesp" }) do F.Set(id, true, true) end
             for priority = 1, 3 do
                 cfg.values.aimPriority = priority
@@ -1631,6 +1657,7 @@ if not CHAOS then
             check(F.byId.aimbot.enabled and F.byId.radar.enabled, "aimbot priorities and the radar's loot run without switching themselves off")
             for _, id in ipairs({ "aimbot", "esp", "radar", "worldesp" }) do F.Set(id, false, true) end
             cfg.values.espSight, cfg.values.aimMode, cfg.values.aimPriority = false, 1, 1
+            cfg.values.espBoxStyle, cfg.values.crossHideAds = 1, false
         end
     end
 
