@@ -109,10 +109,15 @@ end
 ---NPCs only stand and move on walkable ground; put anywhere else (past the edge of a stairway or
 ---catwalk, for example) they hang in the air and do nothing.
 local function GroundAt(pos, reference)
-    local ok, point = pcall(function()
-        local probe = Vector4.new(pos.x, pos.y, pos.z + 1.0, 1)
-        return Game.GetAINavigationSystem():GetNearestNavmeshPointBelowOnlyHumanNavmesh(probe, 1.0, 5)
-    end)
+    -- The lookup lives on the navigation system; older game versions had it on the AI navigation system.
+    local ok, point = false, "no navigation system"
+    for _, getter in ipairs({ "GetNavigationSystem", "GetAINavigationSystem" }) do
+        ok, point = pcall(function()
+            local probe = Vector4.new(pos.x, pos.y, pos.z + 1.0, 1)
+            return Game[getter]():GetNearestNavmeshPointBelowOnlyHumanNavmesh(probe, 1.0, 5)
+        end)
+        if ok then break end
+    end
     if not ok then return nil, "lookup failed: " .. tostring(point) end
     if point == nil then return nil, "lookup returned nothing" end
     local okXyz, x, y, z = pcall(function() return point.x, point.y, point.z end)

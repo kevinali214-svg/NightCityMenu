@@ -416,7 +416,7 @@ local function DrawSpawned(now)
             ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch, 3)
             ImGui.TableSetupColumn("Kind", ImGuiTableColumnFlags.WidthStretch, 1)
             ImGui.TableSetupColumn("State", ImGuiTableColumnFlags.WidthStretch, 1)
-            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 150)
+            ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, W.TextWidth("Control") + W.TextWidth("Despawn") + 44)
             ImGui.TableHeadersRow()
             for i, e in ipairs(E.list) do
                 ImGui.PushID(i)

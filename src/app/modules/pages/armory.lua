@@ -38,8 +38,8 @@ Armory.TABS = {
         { "All" },
         { "Head",        { "Clo_Head" } },
         { "Face",        { "Clo_Face" } },
-        { "Outer torso", { "Clo_OuterChest" } },
-        { "Inner torso", { "Clo_InnerChest" } },
+        { "Outer chest", { "Clo_OuterChest" } },
+        { "Inner chest", { "Clo_InnerChest" } },
         { "Legs",        { "Clo_Legs" } },
         { "Feet",        { "Clo_Feet" } },
         { "Outfits",     { "Clo_Outfit" } },
@@ -325,7 +325,6 @@ local function DrawRows(def, st, results, first, last)
         local now = ImGui.Selectable((item.iconic and "* " or "") .. item.name .. "##row", selected)
         if qc then ImGui.PopStyleColor(1) end
         if now ~= selected and not selected then Armory.Select(def, item) end
-        W.Tooltip(item.sid)
         ImGui.TableNextColumn()
         W.Dim(def.vehicles and tostring(item.kind or "") or ItemData.Pretty(item.type))
         ImGui.TableNextColumn()
@@ -489,7 +488,8 @@ local function DrawDetails(def, st)
         chips = chips + 1
         W.Chip(text .. "##chip" .. chips, color)
     end
-    if item.quality and item.quality ~= "" then chip(item.quality, colors[item.quality]) end
+    -- Only a real rarity gets a tag: clothing is mostly "Random", which the game rolls when the item is made.
+    if colors[item.quality] then chip(item.quality, colors[item.quality]) end
     if def.vehicles then
         if item.kind and item.kind ~= "" then chip(tostring(item.kind)) end
     else

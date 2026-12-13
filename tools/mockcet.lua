@@ -332,8 +332,13 @@ Game = obj({
     GetLocalizedTextByKey = function(k) return "Item " .. tostring(k) end,
     GetSettingsSystem = function() return fakeSettings end,
     NameToString = function(n) return tostring(n) end,
+    -- As in the game: the AI navigation system exists but does not have the ground lookup.
     GetAINavigationSystem = function()
         if BARE then error("no such function: GetAINavigationSystem") end
+        return { NotTheLookup = function() end }
+    end,
+    GetNavigationSystem = function()
+        if BARE then error("no such function: GetNavigationSystem") end
         return obj({
             GetNearestNavmeshPointBelowOnlyHumanNavmesh = function(_, probe, radius, spheres)
                 assert(probe ~= nil and type(radius) == "number" and type(spheres) == "number", "navmesh query args")
