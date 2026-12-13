@@ -263,7 +263,10 @@ local function SlotLabel(slotID, index)
     local label
     pcall(function()
         local s = slotID.value
-        if type(s) == "string" and s ~= "" then label = s:gsub("^AttachmentSlots%.", "") end
+        if type(s) == "string" and s ~= "" then
+            -- "AttachmentSlots.Smart_Handgun_WeaponMod1" reads as "Smart Handgun Weapon Mod 1"
+            label = (s:gsub("^AttachmentSlots%.", ""):gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("(%a)(%d)", "%1 %2"))
+        end
     end)
     return label or ("Slot " .. index)
 end
@@ -552,7 +555,10 @@ local function DrawEditor(now)
         local q, changed = ImGui.InputTextWithHint("##gearsearch", "Search my gear...", edit.filter, 64)
         if changed and type(q) == "string" then edit.filter = q end
         local filter = string.lower(edit.filter)
-        ImGui.BeginChild("##gear", 0, 150, true)
+        -- Room for a real list while choosing; a short one once an item is open below it.
+        local colors = Inventory.QUALITY_COLORS or {}
+        local shown = 0
+        ImGui.BeginChild("##gear", 0, edit.id and 150 or 380, true)
         for i, g in ipairs(edit.mine) do
             if filter == "" or g.search:find(filter, 1, true) then
                 ImGui.PushID(i)
@@ -561,11 +567,17 @@ local function DrawEditor(now)
                     Core.Defer("loot editor", function() Loot.Select(pick.id, pick.name, pick.kind) end)
                 end
                 ImGui.SameLine()
-                ImGui.Text(g.name)
+                local col = colors[g.quality]
+                if col then ImGui.TextColored(col[1], col[2], col[3], col[4], g.name) else ImGui.Text(g.name) end
                 ImGui.SameLine()
-                W.Dim("· " .. g.kind .. (g.quality ~= "" and (" · " .. g.quality) or ""))
+                local kind = tostring(g.kind):gsub("^%a+_", ""):gsub("(%l)(%u)", "%1 %2")
+                W.Dim("· " .. kind .. (g.quality ~= "" and (" · " .. g.quality) or ""))
                 ImGui.PopID()
+                shown = shown + 1
             end
+        end
+        if shown == 0 then
+            W.Dim(#edit.mine == 0 and "You carry no weapons or clothing." or "Nothing you carry matches that search.")
         end
         ImGui.EndChild()
     end

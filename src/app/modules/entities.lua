@@ -568,6 +568,7 @@ end
 local function OnAppeared(entry, ent)
     entry.state = "live"
     E.stats.spawned = E.stats.spawned + 1
+    Core.Log("info", string.format("Spawned: %s (%s)", tostring(entry.label), tostring(entry.kind)))
     if entry.kind == "vehicle" then
         Core.TryQuiet("unlock spawned vehicle", E.UnlockVehicle, ent)
         return
