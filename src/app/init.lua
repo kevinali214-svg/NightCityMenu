@@ -69,6 +69,10 @@ end
 hotkey("quicksave", "Quick save", Player.QuickSave)
 hotkey("clearfx", "Clear negative effects on me", Player.ClearNegative)
 hotkey("explodeveh", "Blow up the vehicle I am looking at", Vehicles.ExplodeTarget)
+hotkey("cleanscreen", "Clean screen: hide / show everything the menu draws over the game", function() Core.SetCleanScreen(not Core.cleanScreen) end)
+for slot = 1, 3 do
+    hotkey("tpslot" .. slot, "Teleport to saved location " .. slot, function() Core.Defer("teleport", function() Teleport.ToSlot(slot) end) end)
+end
 hotkey("tpnext", "Teleport to the next saved location", function() Core.Defer("teleport", function() Teleport.Cycle(1) end) end)
 hotkey("tpprev", "Teleport to the previous saved location", function() Core.Defer("teleport", function() Teleport.Cycle(-1) end) end)
 hotkey("tppin", "Teleport to the map pin", function() Core.Defer("teleport to pin", Teleport.ToPin) end)
@@ -140,9 +144,12 @@ local function DrawEverything()
     Theme.effects, Theme.opacity = s.effects ~= false, Core.Clamp(tonumber(s.opacity) or 0.97, 0.3, 1)
     Gui.fontScale = tonumber(s.fontScale) or 1
     if Core.overlayOpen then UI.Guard("main window", UI.DrawMain) end
-    UI.Guard("hud", UI.DrawHud)
-    UI.Guard("esp overlay", require("modules/pages/visuals").DrawOverlay)
-    UI.Guard("fps overlay", Graphics.DrawOverlay)
+    -- Clean screen: everything the menu draws over the game is hidden, for screenshots and cutscenes.
+    if not Core.cleanScreen then
+        UI.Guard("hud", UI.DrawHud)
+        UI.Guard("esp overlay", require("modules/pages/visuals").DrawOverlay)
+        UI.Guard("fps overlay", Graphics.DrawOverlay)
+    end
     UI.Guard("toasts", UI.DrawToasts)
 end
 

@@ -32,9 +32,9 @@ that folder.
   give by TweakDB ID
 - **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
   (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
-- **Vehicles**: repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
+- **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
-- **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, chaos actions
+- **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
 - **Teleport**: map pin, where you look, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
@@ -44,6 +44,7 @@ that folder.
 ## Hotkeys
 Every toggle and most quick actions can be bound in the CET overlay -> Bindings, under Night City Menu.
 The PANIC hotkey switches every feature off at once. Restore brings those toggles back.
+Clean screen hides everything the menu draws over the game without switching anything off.
 Zoom, noclip, slow motion, stop time and the aimbot can also be bound as keys to hold (listed as "Hold: ...").
 
 ## Good to know

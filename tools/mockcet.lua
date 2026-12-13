@@ -1727,6 +1727,44 @@ if not CHAOS then
         frame(0.05)
     end
 
+    -- Clean screen, teleport slots, speedometer, break reminder, radar north-up and ESP fade
+    do
+        local CoreC, TP3 = M("modules/core"), M("modules/pages/teleport")
+        CoreC.SetCleanScreen(true)
+        check(CoreC.cleanScreen == true, "clean screen: switched on")
+        for i = 1, 3 do frame(0.05) end
+        CoreC.SetCleanScreen(false)
+        check(CoreC.cleanScreen == false, "clean screen: switched off again")
+
+        local savedLocs = cfg.locations
+        cfg.locations = { { name = "one", x = 1, y = 2, z = 3, yaw = 0 } }
+        check(TP3.ToSlot(1) ~= false and TP3.ToSlot(2) == false, "teleport slots: a saved slot works, an empty one is refused")
+        cfg.locations = savedLocs
+        frame(0.05)
+
+        check(VZ.Duration(45 * 60) == "45 min" and VZ.Duration(3600) == "1 h" and VZ.Duration(5400) == "1 h 30 min", "durations read naturally")
+        F.Set("breaks", true, true)
+        check(type(VZ.breaks.nextAt) == "number" and type(VZ.breaks.since) == "number", "break reminder: the first reminder is scheduled")
+        VZ.breaks.nextAt = 0
+        for i = 1, 70 do frame(0.1) end
+        check(VZ.breaks.nextAt > 0, "break reminder: after a reminder the next one is scheduled")
+        F.Set("breaks", false, true)
+        check(VZ.breaks.since == nil, "break reminder: switching it off forgets the play time")
+
+        if not BARE then
+            cfg.values.radarNorthUp, cfg.values.espFade, cfg.values.espWho = true, true, 2
+            for _, id in ipairs({ "speedo", "radar", "esp" }) do F.Set(id, true, true) end
+            for unit = 1, 2 do
+                cfg.values.speedoUnit = unit
+                for i = 1, 8 do frame(0.1) end
+            end
+            check(F.byId.speedo.enabled and F.byId.radar.enabled, "the speedometer and a north-up radar stay on while they draw")
+            for _, id in ipairs({ "speedo", "radar", "esp" }) do F.Set(id, false, true) end
+            check(VZ.speedo.speed == nil and VZ.speedo.top == 0, "speedometer: switching it off clears the trip")
+            cfg.values.radarNorthUp, cfg.values.espFade, cfg.values.espWho, cfg.values.speedoUnit = false, false, 1, 1
+        end
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")

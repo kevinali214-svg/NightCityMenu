@@ -212,6 +212,11 @@ local function DrawSettings()
     check("Compact rows", "compactRows", "One line per toggle; hover a name for its description. Turn off to show descriptions under each toggle.")
 
     W.Section("Notifications & HUD")
+    do
+        local hidden, pressed = ImGui.Checkbox("Clean screen", Core.cleanScreen == true)
+        if pressed then Core.SetCleanScreen(hidden == true) end
+        W.Help("Hides everything the menu draws over the game (HUD, ESP, radar, FPS counter) without switching anything off. Also a hotkey; not remembered after a restart.")
+    end
     check("Toasts", "toasts", "Small pop-ups in the corner when something happens.")
     if s.toasts then
         ImGui.SetNextItemWidth(200)

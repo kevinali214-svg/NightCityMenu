@@ -133,6 +133,13 @@ function Teleport.Cycle(step)
 end
 Teleport.tour = tour
 
+---Teleports to the saved location in position `slot` of your own order (hotkeys for the first three).
+function Teleport.ToSlot(slot)
+    local loc = Config.data.locations[slot]
+    if not loc then Core.Notify("There is no saved location " .. tostring(slot) .. " yet.", "info") return false end
+    return Teleport.To(loc, tostring(loc.name))
+end
+
 Teleport.SORTS = { "My order", "By name", "Nearest first" }
 
 ---The saved locations' indexes in the order they are shown.

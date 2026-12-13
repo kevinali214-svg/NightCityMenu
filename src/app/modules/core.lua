@@ -107,6 +107,13 @@ function Core.Player()
     return player
 end
 
+---Hides or shows everything the menu draws over the game (HUD, ESP, radar, FPS counter). Toggles keep
+---running; only the drawing stops. Not saved: a restart always starts with the overlays shown.
+function Core.SetCleanScreen(on)
+    Core.cleanScreen = on == true
+    Core.Notify(Core.cleanScreen and "Clean screen: overlays hidden. Press the hotkey again to show them." or "Overlays shown.", "info")
+end
+
 local aimState = nil
 ---True while the player aims down sights.
 function Core.IsAiming(player)

@@ -540,7 +540,9 @@ local function DrawNpc(dl, npc, entry, v, skeleton)
     local cx = (bx + tx) / 2
     local x1, x2 = cx - w / 2, cx + w / 2
 
-    local col, shadow = Theme.U32(color), Theme.U32(BLACK, 0.8)
+    -- Fading with distance keeps a crowded screen readable: what is close stands out.
+    local fade = v.espFade and Core.Clamp(1.15 - entry.dist / math.max(1, v.espRange), 0.3, 1) or 1
+    local col, shadow = Theme.U32(color, fade), Theme.U32(BLACK, 0.8 * fade)
     local headX, headY = Project(hx, hy, hz)
     -- Far away a skeleton is a few pixels of noise: the box says as much for a fraction of the cost.
     local bones = skeleton and slots and h >= 24 and ImGui.ImDrawListAddLine ~= nil
@@ -646,6 +648,9 @@ local function DrawRadar(dl, v)
 
     local flat = math.sqrt(cam.fx * cam.fx + cam.fy * cam.fy)
     if flat > 0.05 then heading.x, heading.y = cam.fx / flat, cam.fy / flat end
+    -- What "up" is on the radar: the way you look, or north.
+    local look = heading
+    local heading = v.radarNorthUp and { x = 0, y = 1 } or look
 
     Disc(dl, cx, cy, r, Theme.U32(BLACK, 0.5), 48)
     Ring(dl, cx, cy, r, Theme.U32(WHITE, 0.45), 48, 1.5)
@@ -678,7 +683,11 @@ local function DrawRadar(dl, v)
         end
     end
 
-    Tri(dl, cx, cy - 7, cx - 5, cy + 5, cx + 5, cy + 5, Theme.U32(Theme.current.accent or WHITE))
+    -- You, pointing the way you look (always up unless north is up).
+    local ax, ay = look.x * heading.y - look.y * heading.x, -(look.x * heading.x + look.y * heading.y)
+    Tri(dl, cx + ax * 7, cy + ay * 7, cx - ax * 5 - ay * 5, cy - ay * 5 + ax * 5, cx - ax * 5 + ay * 5, cy - ay * 5 - ax * 5,
+        Theme.U32(Theme.current.accent or WHITE))
+    if v.radarNorthUp and ImGui.ImDrawListAddText then Text(dl, cx - 4, cy - r + 3, Theme.U32(RED), Theme.U32(BLACK, 0.8), "N") end
     if ImGui.ImDrawListAddText then
         Text(dl, cx - r, cy + r + 3, Theme.U32(WHITE, 0.8), Theme.U32(BLACK, 0.8), string.format("%d m", v.radarRange))
     end
@@ -1186,6 +1195,81 @@ local function DrawHits(dl)
     end
 end
 
+-- Speedometer and break reminder -------------------------------------------------------------------------------
+
+local speedo = { speed = nil, top = 0 }
+Visuals.speedo = speedo
+Visuals.SPEED_UNITS = { { "km/h", 3.6 }, { "mph", 2.23694 } }
+
+local speedometer = Features.Define({
+    id = "speedo", page = "vehicles", group = "Driving",
+    name = "Speedometer",
+    desc = "Shows your speed at the bottom of the screen while you drive, with the top speed of the trip.",
+    enable = function() NeedsDrawing("speedo", "The speedometer") end,
+    disable = function() speedo.speed, speedo.top = nil, 0 end,
+    session = function() speedo.speed, speedo.top = nil, 0 end,
+    update = function(player)
+        local vehicle = player:GetMountedVehicle()
+        if not vehicle then speedo.speed, speedo.top = nil, 0 return end      -- a new trip starts at zero
+        local speed = vehicle:GetCurrentSpeed()
+        if type(speed) ~= "number" or speed ~= speed then speedo.speed = nil return end
+        speedo.speed = math.abs(speed)
+        if speedo.speed > speedo.top then speedo.top = speedo.speed end
+    end,
+})
+
+local function DrawSpeedo(dl, v)
+    if not speedo.speed or not ImGui.ImDrawListAddText then return end
+    local unit = Visuals.SPEED_UNITS[v.speedoUnit] or Visuals.SPEED_UNITS[1]
+    local now, top = speedo.speed * unit[2], speedo.top * unit[2]
+    local label = string.format("%3.0f %s", now, unit[1])
+    local best = string.format("top %.0f", top)
+    local w = 220
+    local x, y = cam.sw / 2 - w / 2, cam.sh * 0.86
+    local shadow = Theme.U32(BLACK, 0.8)
+    W.RectFilled(dl, x - 10, y - 6, x + w + 10, y + 34, Theme.U32(BLACK, 0.45), 4)
+    Text(dl, x, y, Theme.U32(WHITE), shadow, label)
+    local tw = 0
+    pcall(function() tw = ImGui.CalcTextSize(best) end)
+    if type(tw) ~= "number" then tw = 0 end
+    Text(dl, x + w - tw, y, Theme.U32(WHITE, 0.7), shadow, best)
+    -- The bar fills towards 300 km/h; past two thirds it turns from the accent colour to red.
+    local frac = Core.Clamp(speedo.speed * 3.6 / 300, 0, 1)
+    W.RectFilled(dl, x, y + 22, x + w, y + 28, Theme.U32(WHITE, 0.15), 2)
+    W.RectFilled(dl, x, y + 22, x + w * frac, y + 28, Theme.U32(frac > 0.66 and RED or (Theme.current.accent or WHITE)), 2)
+end
+
+local breaks = { since = nil, nextAt = nil }
+Visuals.breaks = breaks
+
+---"1 h 30 min", "45 min".
+function Visuals.Duration(seconds)
+    local minutes = math.floor(seconds / 60 + 0.5)
+    local h, m = math.floor(minutes / 60), minutes % 60
+    if h == 0 then return m .. " min" end
+    if m == 0 then return h .. " h" end
+    return string.format("%d h %d min", h, m)
+end
+
+local breakReminder = Features.Define({
+    id = "breaks", page = "world", group = "Saving",
+    name = "Break reminder",
+    desc = "Tells you how long you have been playing, every so often.",
+    enable = function()
+        breaks.since = breaks.since or Core.time
+        breaks.nextAt = Core.time + Values().breakMinutes * 60
+    end,
+    disable = function() breaks.since, breaks.nextAt = nil, nil end,
+    tick = 5,
+    update = function()
+        local every = Values().breakMinutes * 60
+        breaks.since = breaks.since or Core.time
+        breaks.nextAt = math.min(breaks.nextAt or (Core.time + every), Core.time + every)
+        if Core.time < breaks.nextAt then return end
+        breaks.nextAt = Core.time + every
+        Core.Notify("You have been playing for " .. Visuals.Duration(Core.time - breaks.since) .. ". Time for a break?", "info")
+    end,
+})
 -- Custom crosshair -------------------------------------------------------------------------------------------
 
 Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
@@ -1230,7 +1314,7 @@ function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
     if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled
-            or compass.enabled or markers.enabled or WantsHits())
+            or compass.enabled or markers.enabled or WantsHits() or speedometer.enabled)
         or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
@@ -1287,6 +1371,10 @@ function Visuals.DrawOverlay()
         if radar.enabled and ImGui.ImDrawListAddLine then
             local fine, err = pcall(DrawRadar, dl, v)
             if not fine then Core.LogOnce("radar: " .. tostring(err)) end
+        end
+        if speedometer.enabled then
+            local fine, err = pcall(DrawSpeedo, dl, v)
+            if not fine then Core.LogOnce("speedometer: " .. tostring(err)) end
         end
         if WantsHits() and ImGui.ImDrawListAddLine then
             local fine, err = pcall(DrawHits, dl)
@@ -1440,6 +1528,7 @@ esp.draw = function()
     end
     Combo("Box style##esp", "espBoxStyle", { "Full box", "Corners only" })
     Check("Colour by line of sight##esp", "espSight")
+    Check("Fade with distance##esp", "espFade")
     W.Help("With colour by line of sight, enemies you cannot see from where you stand are orange instead of red.")
     W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
     Cost(perf.esp, perf.track)
@@ -1453,6 +1542,17 @@ worldEsp.draw = function()
     Check("Also empty containers##world", "worldEmpty")
     Slider("Range##world", "worldRange", 10, 100, "%d m")
     W.Help(string.format("Containers are yellow, items green, vehicles violet and anything a quest needs orange. The nearest %d are marked.", MAX_WORLD))
+end
+
+breakReminder.draw = function()
+    Slider("Every##breaks", "breakMinutes", 10, 240, "%d min")
+    if breaks.since then W.Dim("Playing for " .. Visuals.Duration(Core.time - breaks.since)) end
+end
+
+speedometer.draw = function()
+    local labels = {}
+    for i, u in ipairs(Visuals.SPEED_UNITS) do labels[i] = u[1] end
+    Combo("Unit##speedo", "speedoUnit", labels)
 end
 
 combatStats.draw = function()
@@ -1488,6 +1588,7 @@ radar.draw = function()
     Slider("Size##radar", "radarSize", 100, 400, "%d px")
     Combo("Corner##radar", "radarCorner", Visuals.RADAR_CORNERS)
     Check("Show World ESP finds##radar", "radarLoot")
+    Check("North at the top##radar", "radarNorthUp")
     W.Help("You are the arrow in the middle and up is the way you look. Enemies are red, everyone else blue; a tick above or below a dot means they are on another floor.")
 end
 
