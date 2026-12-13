@@ -110,6 +110,16 @@ local function HoverGlow(color)
     W.Rect(ImGui.GetWindowDrawList(), x1, y1, x2, y2, Theme.U32(color, 0.8), 4)
 end
 
+---Puts the next item on the same row, `spacing` pixels after the last one.
+---W.SameLine(spacing) does not do this in Cyber Engine Tweaks (seen in game: the next item starts
+---a new row), so the gap is set through the item spacing instead.
+function W.SameLine(spacing)
+    if not spacing then ImGui.SameLine() return end
+    ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, spacing, Theme.spacingY)
+    ImGui.SameLine()
+    ImGui.PopStyleVar(1)
+end
+
 function W.LineHeight()
     local h = ImGui.GetTextLineHeight and ImGui.GetTextLineHeight()
     if type(h) == "number" and h > 0 then return h end
@@ -394,7 +404,16 @@ function W.Help(text)
     W.Tooltip(text)
 end
 
+---A fixed button width, widened when the label would not fit in it (text sizes and fonts differ per setup).
+local function FitWidth(label, w)
+    if not w or w <= 0 then return w or 0 end
+    local text = tostring(label):match("^(.-)##") or tostring(label)
+    return math.max(w, W.TextWidth(text) + 18)
+end
+W.FitWidth = FitWidth
+
 local function styledButton(label, base, w, h, textCol)
+    w = FitWidth(label, w)
     ImGui.PushStyleColor(ImGuiCol.Button, base[1], base[2], base[3], 0.85)
     ImGui.PushStyleColor(ImGuiCol.ButtonHovered, base[1], base[2], base[3], 1.0)
     ImGui.PushStyleColor(ImGuiCol.ButtonActive, base[1] * 0.8, base[2] * 0.8, base[3] * 0.8, 1.0)
@@ -414,7 +433,7 @@ function W.Danger(label, w, h)
 end
 
 function W.Button(label, w, h)
-    local pressed = ImGui.Button(label, w or 0, h or 0)
+    local pressed = ImGui.Button(label, FitWidth(label, w), h or 0)
     HoverGlow(Theme.current.accent)
     return pressed
 end
@@ -544,11 +563,11 @@ function W.Stepper(id, value, min, max, step, width)
     local changed = false
     ImGui.PushID(id)
     if ImGui.Button("-", 0, 0) then value = value - step; changed = true end
-    ImGui.SameLine(0, 4)
+    W.SameLine(4)
     ImGui.SetNextItemWidth(width or 80)
     local v, used = ImGui.InputInt("##v", value, 0, 0)
     if used then value = v; changed = true end
-    ImGui.SameLine(0, 4)
+    W.SameLine(4)
     if ImGui.Button("+", 0, 0) then value = value + step; changed = true end
     ImGui.PopID()
     return math.max(min, math.min(max, value)), changed

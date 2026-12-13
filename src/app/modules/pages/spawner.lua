@@ -106,6 +106,9 @@ local vehicles = Catalog.New({
     end,
 })
 
+---The vehicle catalogue, shared with the Armory page.
+function Spawner.VehicleCatalogue() return vehicles end
+
 local ui = {
     npc = { query = "", group = 1, page = 0 },
     vehicle = { query = "", group = 1, page = 0 },

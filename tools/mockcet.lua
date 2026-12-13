@@ -240,6 +240,7 @@ local function fakeRecord(i)
     return obj({
         GetID = function() return { value = "Items.Fake" .. i } end,
         DisplayName = function() return "key" .. i end,
+        IconPath = function() return "fake_icon_" .. i end,
         ItemType = function() return obj({ Type = function() return { value = types[(i % #types) + 1] } end }) end,
         Quality = function() return obj({ Type = function() return { value = ({ "Common", "Rare", "Legendary" })[(i % 3) + 1] } end }) end,
         Manufacturer = function() return obj({ EnumName = function() return "Quadra" end }) end,
@@ -421,7 +422,9 @@ TweakDB = obj({
         local t = {}
         if kind == "gamedataCharacter_Record" then for i = 1, N_CHARS do t[i] = fakeCharacter(i) end
         elseif kind == "gamedataVehicle_Record" then for i = 1, N_VEHICLES do t[i] = fakeVehicle(i) end
-        else for i = 1, N_ITEMS do t[i] = fakeRecord(i) end end
+        elseif kind == "gamedataItem_Record" then for i = 1, N_ITEMS do t[i] = fakeRecord(i) end
+        elseif kind == "gamedataWeaponItem_Record" then for i = 1, 20 do t[i] = fakeRecord(i * 8) end      -- also listed as items: no doubles
+        elseif kind == "gamedataClothing_Record" then for i = 1, 20 do t[i] = fakeRecord(N_ITEMS + i) end end
         return t
     end,
     GetRecord = function(_, id)
@@ -440,6 +443,30 @@ for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifi
     GLOBALS[n] = magic(n)
 end
 TweakDBID = { new = function(s) return { value = tostring(s) } end }
+-- The game's HUD widgets (Codeware): enough of them to follow what the picture module does.
+ink = { created = 0, attached = 0, removed = 0, visible = false, part = nil, margin = nil, scale = nil }
+if not BARE then
+    local function widget(kind)
+        return obj({
+            SetVisible = function(_, v) assert(type(v) == "boolean", "SetVisible needs a boolean") if kind == "image" then ink.visible = v end end,
+            SetAtlasResource = function(_, a) assert(a ~= nil, "SetAtlasResource needs an atlas") end,
+            SetTexturePart = function(_, part) assert(part ~= nil, "SetTexturePart needs a part") ink.part = part end,
+            GetDesiredSize = function() return { X = 512, Y = 256 } end,
+            Reparent = function(_, root) assert(root ~= nil, "Reparent needs a parent") ink.attached = ink.attached + 1 end,
+            SetMargin = function(_, l, t, r, b)
+                assert(type(l) == "number" and type(t) == "number" and type(r) == "number" and type(b) == "number", "SetMargin needs four numbers")
+                if kind == "image" then ink.margin = { l, t } end
+            end,
+            SetSize = function(_, w, h) assert(type(w) == "number" and type(h) == "number", "SetSize needs two numbers") end,
+            SetOpacity = function(_, a) assert(type(a) == "number", "SetOpacity needs a number") end,
+            SetScale = function(_, v) assert(type(v) == "table" and type(v.X) == "number", "SetScale needs a Vector2") if kind == "image" then ink.scale = v.X end end,
+        }, "ink" .. kind)
+    end
+    inkImage = { new = function() ink.created = ink.created + 1 return widget("image") end }
+    inkRectangle = { new = function() return widget("panel") end }
+    Vector2 = { new = function(t) assert(type(t) == "table", "Vector2.new needs a table") return t end }
+    HDRColor = { new = function(t) return t end }
+end
 Vector4 = { new = function(x, y, z, w)
     assert(type(x) == "number" and type(y) == "number" and type(z) == "number", "Vector4.new needs numbers")
     return { x = x, y = y, z = z, w = w or 0 }
@@ -529,6 +556,7 @@ ImGui = setmetatable({
     Indent = function() push("indent") end, Unindent = function() pop("indent") end,
     Button = function(l, ...)
         checkArgs("Button", l, ...) labelsSeen[tostring(l)] = true
+        if tostring(l):find("##armorytab", 1, true) then return false end    -- "click everything" stays on the tab under test
         if (STRESS or CHAOS) and l == "Reload now" then return false end     -- these runs follow one app instance
         return clickAll
     end,
@@ -568,6 +596,8 @@ ImGui = setmetatable({
     ImDrawListAddRectFilled = function(dl, x1, y1, x2, y2) assert(type(x1) == "number" and type(y2) == "number", "ImDrawListAddRectFilled args") end,
     ImDrawListAddRect = function(dl, x1, y1, x2, y2) assert(type(x1) == "number" and type(y2) == "number", "ImDrawListAddRect args") end,
     GetCursorScreenPos = function() return 100, 100 end,
+    GetWindowPos = function() return 200, 100 end,
+    GetWindowSize = function() return 1040, 680 end,
     GetCursorPosX = function() return 10 end,
     GetFrameHeight = function() return 22 end,
     GetWindowDrawList = function() return {} end,
@@ -629,12 +659,13 @@ end
 guarded("onOverlayOpen", events.onOverlayOpen)
 for i = 1, 10 do frame() end
 
-local pages = { "home", "player", "combat", "visuals", "progression", "inventory", "loot", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
+local pages = { "home", "player", "combat", "visuals", "progression", "armory", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
-        for tab = 1, (p == "spawner" and 4 or 1) do
+        for tab = 1, (p == "spawner" and 4 or (p == "armory" and 7 or 1)) do
             M("modules/config").data.values.spawnerTab = tab
+            M("modules/config").data.values.armoryTab = tab
             clickAll = click
             frame()
             clickAll = false
@@ -2084,7 +2115,99 @@ if not CHAOS then
     LT.SelectInHand(); LT.LoadMine(); frame(0.02); frame(0.5)
     LT.SetTier(1); LT.SetTier(99); LT.SetTier(8); frame(0.02)
     cfg.values.lootKind, cfg.values.lootTier = 1, 1
-    cfg.settings.lastPage = "loot"; for i = 1, 6 do frame(0.02) end
+    cfg.settings.lastPage = "loot"; cfg.values.armoryTab = 6; for i = 1, 3 do frame(0.02) end      -- an old page name lands in the Armory
+    cfg.values.armoryTab = 7; for i = 1, 3 do frame(0.02) end
+
+    -- Armory: layers, filters, details, pictures, giving
+    do
+        local AR = M("modules/pages/armory")
+        local PIC = M("modules/picture")
+        cat.items[1].iconic = true
+        cat.items[#cat.items + 1] = { tdbid = TweakDBID.new("Items.w2"), sid = "Items.w2", name = "Alpha pistol", type = "Wea_Handgun", quality = "Legendary", search = "alpha pistol items.w2" }
+        local weapons, gear, items = AR.TABS[1], AR.TABS[2], AR.TABS[3]
+        local vw = AR.View("weapons")
+        vw.class, vw.rarity, vw.sort, vw.iconic, vw.fav, vw.query = 1, 1, 1, false, false, ""
+        check(#AR.Results(weapons, vw) == 3, "armory: the weapons tab holds every weapon (" .. #AR.Results(weapons, vw) .. ")")
+        vw.class = 2
+        check(#AR.Results(weapons, vw) == 2, "armory: a class narrows the list to its item types")
+        vw.class, vw.iconic = 1, true
+        check(#AR.Results(weapons, vw) == 1 and AR.Results(weapons, vw)[1].sid == "Items.w1", "armory: iconic only")
+        vw.iconic, vw.rarity = false, 6
+        check(#AR.Results(weapons, vw) == 1 and AR.Results(weapons, vw)[1].name == "Alpha pistol", "armory: rarity filter")
+        vw.rarity, vw.sort = 1, 2
+        check(AR.Results(weapons, vw)[1].quality == "Legendary", "armory: sorted by rarity, best first")
+        vw.sort, vw.query = 1, "ALPHA"
+        check(#AR.Results(weapons, vw) == 1, "armory: the search ignores case")
+        vw.query, vw.fav = "", true
+        cfg.favourites = { ["Items.w1"] = true }
+        check(#AR.Results(weapons, vw) == 1, "armory: favourites only")
+        vw.fav = false
+        cfg.favourites = {}
+        check(#AR.Results(gear, AR.View("gear")) == 1 and #AR.Results(items, AR.View("items")) == 2, "armory: gear and items & mods split the rest")
+
+        -- Picking an entry reads its details on the next update; the picture follows the page
+        cfg.settings.pictures = true
+        local CoreA = M("modules/core")
+        local wasOpen = CoreA.overlayOpen
+        CoreA.overlayOpen = true                                         -- pictures belong to the open menu
+        cfg.settings.lastPage = "armory"; cfg.values.armoryTab = 1
+        PIC.Unload()
+        local made = ink.created
+        AR.Select(weapons, cat.items[1])
+        check(vw.item == cat.items[1] and vw.data == nil, "armory: details are not read while drawing")
+        for i = 1, 4 do frame(0.02) end
+        check(type(vw.data) == "table" and vw.data.sid == "Items.w1" and type(vw.data.rows) == "table", "armory: details are read after picking")
+        if not BARE and not NARROW then
+            check(vw.data.icon ~= nil, "armory: the item has a picture")
+            check(ink.created == made + 1 and ink.visible == true and ink.part ~= nil, "picture: shown beside the menu while its page is open")
+            check(type(ink.scale) == "number" and ink.scale > 0 and ink.margin and ink.margin[1] > 1250 and ink.margin[1] < 1920, "picture: fitted and placed to the right of the window, in screen pixels")
+            cfg.settings.lastPage = "player"
+            for i = 1, 3 do frame(0.2) end
+            local t0 = os.clock() while os.clock() - t0 < 0.35 do end        -- the picture's grace time is real time
+            frame(0.2)
+            check(ink.visible == false, "picture: hidden when no page asks for it")
+            cfg.settings.lastPage = "armory"
+            for i = 1, 3 do frame(0.02) end
+            check(ink.visible == true and ink.created == made + 1, "picture: shown again with the same widget")
+            cfg.settings.pictures = false
+            for i = 1, 2 do frame(0.02) end
+            local t1 = os.clock() while os.clock() - t1 < 0.35 do end
+            frame(0.02)
+            check(ink.visible == false, "picture: hidden when pictures are switched off")
+            cfg.settings.pictures = true
+            PIC.Unload()
+            check(PIC.State().image == nil, "picture: the widget is taken off the HUD on unload")
+        else
+            for i = 1, 3 do frame(0.02) end
+            check(ink.visible == false, "picture: nothing is shown without Codeware or without room")
+        end
+
+        -- Giving: stacks follow the quantity, gear comes one at a time, "edit" opens the editor
+        cfg.recentItems = {}
+        AR.Give(cat.items[5], { qty = 25 }); frame(0.02)
+        check(cfg.recentItems[1] and cfg.recentItems[1].id == "Items.k1" and cfg.recentItems[1].qty == 25, "armory: a stack is given with its quantity")
+        AR.Give(cat.items[1], { qty = 25, tier = 8, equip = true }); frame(0.02)
+        check(cfg.recentItems[1].id == "Items.w1" and cfg.recentItems[1].qty == 1, "armory: a weapon is given once whatever the quantity")
+        AR.Give(cat.items[3], { tier = 3, edit = true }); frame(0.02)
+        check(cfg.values.armoryTab == 7 and LT.edit.id ~= nil and LT.edit.name == "Test jacket", "armory: give & edit opens the item in the editor")
+        AR.Give(cat.items[4], { drop = true }); AR.Give(nil); AR.Give({}); frame(0.02)
+        for i = 1, 3 do frame(0.6) end                                   -- editor tab with an item: live numbers are read
+        AR.Duplicate(); frame(0.02)
+        AR.Remove(); frame(0.02)
+        check(LT.edit.id == nil, "armory: removing the edited item clears the editor")
+        AR.Duplicate(); AR.Remove(); frame(0.02)                          -- nothing selected: ignored
+        AR.Unlock({ sid = "Vehicle.v_fake_1", name = "veh1" }); frame(0.02)
+        local D = M("modules/itemdata")
+        check(D.Pretty("Wea_AssaultRifle") == "Assault Rifle" and D.Pretty("Clo_Head") == "Head", "item data: type names are made readable")
+        local rows = D.Rows({ CycleTimeBase = 0.25, CycleTime = 2, MagazineCapacityBase = 30, ProjectilesPerShot = 1, Weight = 0 })
+        check(#rows == 2 and rows[1].text == "30 rounds" and rows[2].text == "4 / s", "item data: fixed numbers become readable rows (" .. #rows .. ")")
+        check(#D.Rows({}) == 0 and D.Icon("") == nil and D.Icon(nil) == nil, "item data: nothing in, nothing out")
+        CoreA.overlayOpen = wasOpen
+        table.remove(cat.items)
+        cat.items[1].iconic = nil
+        cfg.values.armoryTab = 1
+        cfg.settings.lastPage = "loot"
+    end
     cat.items, cat.state = savedItems, savedState
 
     -- Quest facts

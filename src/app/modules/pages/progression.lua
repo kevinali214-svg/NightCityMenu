@@ -177,7 +177,7 @@ function Progression.AddMoneyNow(amount)
 end
 
 local function DrawMoney()
-    W.Section("Eddies", "balance: " .. Core.FormatMoney(Core.cache.money) .. " €$")
+    W.Section("Eddies", "balance: " .. Core.FormatMoney(Core.cache.money) .. " eddies")
     for _, amt in ipairs({ 10000, 100000, 1000000, 10000000 }) do
         if W.Button("+" .. Core.FormatMoney(amt), 110) then Progression.AddMoney(amt) end
         ImGui.SameLine()

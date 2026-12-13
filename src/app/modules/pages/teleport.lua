@@ -368,8 +368,9 @@ local function DrawTravel()
         ImGui.SameLine()
         if W.Button("Remove beacon") then Teleport.ClearBeacon() end
     end
-    W.Help("A beacon is a temporary mark that is not saved. Switch on Location markers or the Compass (Aim & ESP page) to see it on screen.")
-    W.Help("Open the map and place or track a pin; the menu remembers the last one. You cannot die for 10 seconds after a pin teleport, and Back returns you if you land somewhere bad.")
+    W.Help("A beacon is a temporary mark that is not saved. Switch on Location markers or the Compass (Aim & ESP page) to see it on screen.\n\n"
+        .. "Map pin: open the map and place or track a pin; the menu remembers the last one. You cannot die for 10 seconds after a pin teleport, "
+        .. "and Back returns you if you land somewhere bad.")
 end
 
 function Teleport.Nudge(dz)

@@ -23,6 +23,7 @@ local function Defaults()
             hudInfo = false,        -- position, heading, clock and vehicle speed on the HUD
             hudCorner = 0,         -- 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
             rememberFeatures = true,-- re-enable toggles after a save is loaded / game restart
+            pictures = true,        -- Armory: show the game's picture of the picked item beside the menu
             lastPage = "home",
         },
         features = {},              -- [featureId] = true
@@ -133,6 +134,9 @@ local function Defaults()
             lootRarity = 1,
             lootTier = 1,           -- 1 as found, 2..6 tier 1..5, 7 tier 5+, 8 tier 5++
             lootCount = 5,
+            armoryTab = 1,          -- Armory: 1 weapons, 2 gear, 3 items & mods, 4 vehicles, 5 quick give, 6 loot roll, 7 editor
+            armoryTier = 1,         -- tier given to weapons and clothing (index into the loot tier list)
+            armoryQty = 1,
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true
@@ -165,7 +169,7 @@ local RANGES = {
     values = {
         damageMultiplier = { 1, 1000 }, timeScale = { 0.01, 1 }, jumpMultiplier = { 1, 50 }, speedMultiplier = { 1, 50 },
         flySpeed = { 1, 500 }, fireRate = { 1, 100 }, extraProjectiles = { 1, 100 }, magMultiplier = { 1, 100 },
-        xpMultiplier = { 1, 100 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
+        xpMultiplier = { 1, 100 }, armoryTab = { 1, 7 }, armoryTier = { 1, 8 }, armoryQty = { 1, 9999 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
         aimSmooth = { 0, 95 }, aimArea = { 1, 100 }, blinkDistance = { 1, 500 },
         radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
@@ -180,7 +184,7 @@ local RANGES = {
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,
                 radarCorner = true, radarWho = true, crossStyle = true, crossColor = true, aimPriority = true,
-                espBoxStyle = true, speedoUnit = true, espWhen = true }
+                espBoxStyle = true, speedoUnit = true, espWhen = true, armoryTab = true, armoryTier = true, armoryQty = true }
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)

@@ -22,6 +22,8 @@ local Spawner = require("modules/pages/spawner")
 local Peds = require("modules/pages/peds")
 local Console = require("modules/pages/console")
 local Scenes = require("modules/pages/scenes")
+local Armory = require("modules/pages/armory")
+local Picture = require("modules/picture")
 local E = require("modules/entities")
 
 local UI = { search = "" }
@@ -32,8 +34,7 @@ local PAGES = {
     { id = "combat",      title = "Combat",      blurb = "Weapon behaviour and damage.",               actions = Combat.DrawActions },
     { id = "visuals",     title = "Aim & ESP",   blurb = "Aimbot, ESP, radar and on-screen overlays.", actions = Visuals.DrawActions },
     { id = "progression", title = "Progression", blurb = "Level, street cred, points, skills, eddies.", custom = Progression.Draw },
-    { id = "inventory",   title = "Inventory",   blurb = "Spawn any item in the game.",                custom = Inventory.Draw },
-    { id = "loot",        title = "Loot",        blurb = "Spawn loot, change tiers, fit mods and attachments.", custom = Loot.Draw },
+    { id = "armory",      title = "Armory",      blurb = "Every weapon, item and vehicle with pictures and stats; kits, loot and the item editor.", custom = Armory.Draw },
     { id = "vehicles",    title = "Vehicles",    blurb = "Repair, protect and unlock vehicles.",       actions = Vehicles.Draw, actionsFirst = true },
     { id = "world",       title = "World",       blurb = "Time of day, slow motion and weather.",      actions = World.DrawActions, actionsFirst = true },
     { id = "teleport",    title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
@@ -52,7 +53,8 @@ for _, page in ipairs(PAGES) do PAGE_BY_ID[page.id] = page end
 local NAV = {
     { title = "Overview",  pages = { "home" } },
     { title = "Character", pages = { "player", "combat", "visuals", "progression" } },
-    { title = "World",     pages = { "inventory", "loot", "vehicles", "world", "teleport" } },
+    { title = "Items",     pages = { "armory" } },
+    { title = "World",     pages = { "vehicles", "world", "teleport" } },
     { title = "Spawning",  pages = { "spawner", "peds", "scenes" } },
     { title = "System",    pages = { "graphics", "console", "settings" } },
 }
@@ -60,7 +62,7 @@ local NAV = {
 -- Icon (Material Design name) for each page; pages without one simply show no icon.
 local ICONS = {
     home = "ViewDashboard", player = "Account", combat = "Pistol", visuals = "CrosshairsGps", progression = "TrendingUp",
-    inventory = "BagPersonal", loot = "TreasureChest", vehicles = "Car", world = "Earth", teleport = "MapMarker",
+    armory = "Warehouse", inventory = "BagPersonal", loot = "TreasureChest", vehicles = "Car", world = "Earth", teleport = "MapMarker",
     spawner = "AccountMultiplePlus", peds = "AccountCog", scenes = "AccountHeart", console = "Console", graphics = "Monitor", settings = "Cog",
 }
 local GROUP_OF = {}
@@ -208,6 +210,7 @@ local function DrawSettings()
         if p then s[key] = v; Config.Touch() end
         if help then W.Help(help) end
     end
+    ImGui.SetNextItemWidth(200)
     local opacity, moved = ImGui.SliderFloat("Window opacity", s.opacity or 0.97, 0.55, 1.0, "%.2f")
     if moved and type(opacity) == "number" then s.opacity = opacity; Config.Touch() end
     check("Effects", "effects", "Gradients, glow, corner marks and animation. Turn off for a flat, quieter look.")
@@ -258,10 +261,12 @@ local function DrawSettings()
 
     W.Section("About", "Night City Menu " .. tostring(Core.version))
     W.KeyValue("Cyber Engine Tweaks", W.hasDrawList and "drawing supported" or "old version: overlays unavailable")
-    W.KeyValue("Codeware", (E.Available()) and "found" or "not found: the Spawner page needs it")
+    W.KeyValue("Codeware", (E.Available()) and "found" or "not found: the Spawner page and item pictures need it")
     W.KeyValue("Toggles", tostring(#Features.list))
-    W.Wrapped("New in version 2: the Home page and a new look, Aim & ESP (aimbot, ESP, radar, compass, overlays), Loot (spawner and editor), "
-        .. "profiles, kits, hold keys, and a long list of new toggles on every page.")
+    W.Wrapped("New in 2.1: the Armory. Every weapon, piece of clothing, cyberware, mod and vehicle in one layered browser with the game's own "
+        .. "pictures and numbers, plus quick give, kits, loot rolls and the item editor. Weapons and clothing were missing from the item lists before.")
+    W.Wrapped("Version 2 brought the Home page and the new look, Aim & ESP (aimbot, ESP, radar, compass, overlays), profiles, hold keys and a long "
+        .. "list of toggles on every page.")
     W.Wrapped("A single-player menu. It changes nothing outside your own game, and nothing of it is kept in your save files except what you "
         .. "change yourself (items, levels, quest facts).")
     if Config.data.settings.welcomeDone == true then
@@ -344,7 +349,7 @@ function UI.DrawHome(now)
         local cols, w = W.Columns(#stats, 132, gap)
         local h = W.LineHeight() * 2 + 16
         for i, st in ipairs(stats) do
-            if (i - 1) % cols ~= 0 then ImGui.SameLine(0, gap) end
+            if (i - 1) % cols ~= 0 then W.SameLine(gap) end
             W.Stat(st[1], st[2], st[3], w, h, st[4])
         end
     else
@@ -356,7 +361,7 @@ function UI.DrawHome(now)
         local cols, w = W.Columns(4, 150, gap)
         local h = ImGui.GetFrameHeight() + 8
         for i, a in ipairs(QUICK_ACTIONS) do
-            if (i - 1) % cols ~= 0 then ImGui.SameLine(0, gap) end
+            if (i - 1) % cols ~= 0 then W.SameLine(gap) end
             if W.Tile("qa" .. a[1], a[2], a[3], nil, w, h) then a[4]() end
         end
         if W.Confirm("homepanic", W.Label("Power", "Panic: everything off"), now or Core.time, 220) then Features.DisableAll() end
@@ -394,7 +399,7 @@ function UI.DrawHome(now)
         local cols, w = W.Columns(3, 210, gap)
         local h = W.LineHeight() * 2 + 18
         for i, page in ipairs(list) do
-            if (i - 1) % cols ~= 0 then ImGui.SameLine(0, gap) end
+            if (i - 1) % cols ~= 0 then W.SameLine(gap) end
             if W.Tile("pg" .. page.id, ICONS[page.id], page.title, page.blurb, w, h, (i % 2 == 0) and p.accent2 or p.accent) then
                 Config.data.settings.lastPage = page.id
                 Config.Touch()
@@ -410,8 +415,12 @@ end
 local SIDEBAR_WIDTH = 226
 local navAnim = {}       -- [page id] = 0..1, how far the hover highlight has faded in
 
+-- Pages that were folded into another one: an old config or bookmark still lands in the right place.
+local MOVED = { inventory = "armory", loot = "armory" }
+
 local function CurrentPage()
-    return PAGE_BY_ID[Config.data.settings.lastPage] or PAGES[1]
+    local id = Config.data.settings.lastPage
+    return PAGE_BY_ID[MOVED[id] or id] or PAGES[1]
 end
 
 ---One sidebar entry. Returns true when clicked.
@@ -665,6 +674,16 @@ function UI.DrawMain()
         ImGui.SetWindowFontScale(s.fontScale)   -- child windows inherit this
         local _, h = ImGui.GetContentRegionAvail()
 
+        -- Where the window is, for the picture frame that sits beside it.
+        Picture.anchor = nil
+        if ImGui.GetWindowPos and ImGui.GetWindowSize then
+            local ax, ay = ImGui.GetWindowPos()
+            local aw, ah = ImGui.GetWindowSize()
+            if type(ax) == "number" and type(ay) == "number" and type(aw) == "number" and type(ah) == "number" then
+                Picture.anchor = { x = ax, y = ay, w = aw, h = ah }
+            end
+        end
+
         -- Window chrome: an accent line along the top edge and HUD-style marks in the corners.
         if W.hasDrawList and Theme.effects and ImGui.GetWindowPos and ImGui.GetWindowSize then
             local wx, wy = ImGui.GetWindowPos()
@@ -768,7 +787,7 @@ function UI.DrawToasts()
             local alpha = math.min(1, (TOAST_LIFE - age) / 0.6)
             local c = (KIND_COLORS[t.kind] or KIND_COLORS.ok)()
             ImGui.TextColored(c[1], c[2], c[3], alpha, W.Icon(KIND_ICONS[t.kind]) or "|")
-            ImGui.SameLine(0, 8)
+            W.SameLine(8)
             ImGui.TextColored(Theme.current.text[1], Theme.current.text[2], Theme.current.text[3], alpha, t.text)
         end
     end

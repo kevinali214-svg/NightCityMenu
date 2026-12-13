@@ -44,6 +44,18 @@ to load in the game, the loader keeps the previous build running and shows the e
 - Spawns go through `E.Request`: queued, one per 0.3 s, capped (settings + hard caps), paused while
   the frame rate is very low, deleted again if they never appear. Spawns are not persisted in saves.
 - `W.BeginDisabled(cond)` / `W.EndDisabled()` keep their own stack; never pass the condition twice.
+- Things measured in the running game that the mock cannot show:
+  - `ImGui.SameLine(0, spacing)` does not keep items on one row in this CET. Use `W.SameLine(spacing)`.
+  - `TweakDB:GetRecords("gamedataItem_Record")` returns plain items only. The item list reads every item class
+    (`RECORD_CLASSES` in `pages/inventory.lua`); weapons and clothing are classes of their own.
+  - A record's stat multipliers belong to the game's per-level formulas. Show the additive "...Base" stats of a record,
+    and the finished stats only for an item the player owns (`modules/itemdata.lua`).
+  - The HUD layer's virtual window is laid out in screen pixels.
+- The Armory page (`pages/armory.lua`) owns everything about items: its Quick give and Loot roll tabs draw parts of
+  `pages/inventory.lua` and `pages/loot.lua`, which are no longer pages of their own.
+- Game pictures (`modules/picture.lua`) are widgets on the game's HUD layer, reached through Codeware. Pages only call
+  `Picture.Request(icon, title, caption)` while drawing; the widget itself is created, moved and hidden from `onUpdate`.
+  Item and vehicle details (`modules/itemdata.lua`) are read in a deferred action, never while drawing.
 - The Lua console only runs text typed into it or snippets saved from it. Do not add file loading,
   auto-run or any channel that lets something other than the person at the keyboard supply code.
 

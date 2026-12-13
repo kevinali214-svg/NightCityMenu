@@ -20,6 +20,7 @@ local Spawner = require("modules/pages/spawner")
 local Peds = require("modules/pages/peds")
 local Console = require("modules/pages/console")
 local Scenes = require("modules/pages/scenes")
+local Picture = require("modules/picture")
 local Profiles = require("modules/profiles")
 local Entities = require("modules/entities")
 local Catalog = require("modules/catalog")
@@ -113,6 +114,7 @@ registerForEvent("onInit", function()
     stage("travel init", Teleport.Init)
     Core.OnSessionStart(Features.OnSession)
     Core.OnSessionStart(Entities.OnSession)
+    Core.OnSessionStart(Picture.OnSession)
     -- Development builds record which graphics options this game version offers (for tuning presets).
     if not (Loader and Loader.build and Loader.build.release) then Core.OnSessionStart(Graphics.DumpOptions) end
     Core.OnSessionStart(Graphics.LogState)
@@ -141,6 +143,7 @@ registerForEvent("onUpdate", function(dt)
     stage("catalogues", Catalog.UpdateAll)
     stage("entities", Entities.Update, dt)
     stage("npc control", Peds.Update)
+    stage("picture", Picture.Update)
     stage("timers", function()
         Core.Every("cache", 0.25, Core.RefreshCache)
         Core.Every("autosave", 5, function()
@@ -154,6 +157,7 @@ local function DrawEverything()
     Theme.effects, Theme.opacity = s.effects ~= false, Core.Clamp(tonumber(s.opacity) or 0.97, 0.3, 1)
     Gui.fontScale = tonumber(s.fontScale) or 1
     if Core.overlayOpen then UI.Guard("main window", UI.DrawMain) end
+    UI.Guard("picture", Picture.Draw)        -- the frame around the item picture a page asked for
     -- Clean screen: everything the menu draws over the game is hidden, for screenshots and cutscenes.
     if not Core.cleanScreen then
         UI.Guard("hud", UI.DrawHud)
@@ -179,6 +183,7 @@ registerForEvent("onShutdown", function()
     pcall(Core.RunDelayed, true)
     pcall(Scenes.Stop, true)                     -- actors must not stay locked in an animation
     pcall(Entities.Unload)
+    pcall(Picture.Unload)
     if Config.dirty then pcall(Config.Save) end
 end)
 
@@ -194,6 +199,7 @@ registerForEvent("onUnload", function()
     stage("features unload", Features.Unload)
     stage("delayed actions", Core.RunDelayed, true)      -- e.g. the protection noclip leaves on for a few seconds
     stage("entities unload", Entities.Unload)
+    stage("picture unload", Picture.Unload)
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
     stage("save config", Config.Save)
 end)

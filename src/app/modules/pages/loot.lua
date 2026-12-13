@@ -17,16 +17,23 @@ local function Values() return Config.data.values end
 -- What can be rolled ---------------------------------------------------------------------------------------
 
 Loot.KINDS = {
-    { "Anything",           { "Wea_", "Clo_", "Cyb_", "Prt_", "Con_", "Gad_", "Gen_CraftingMaterial" } },
+    { "Anything",           { "Wea_", "Clo_", "Cyb_", "Cyberware", "Prt_", "Con_", "Gad_", "Gen_CraftingMaterial" } },
     { "Weapons",            { "Wea_" } },
     { "Clothing",           { "Clo_" } },
-    { "Cyberware",          { "Cyb_" } },
+    { "Cyberware",          { "Cyb_", "Cyberware" } },
     { "Mods & attachments", { "Prt_" } },
     { "Consumables",        { "Con_" } },
     { "Grenades",           { "Gad_" } },
     { "Crafting materials", { "Gen_CraftingMaterial" } },
 }
 Loot.RARITIES = { "Any rarity", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Iconic" }
+
+---Whether a catalogue item is of the wanted rarity (nil = any). Iconic is a tag on the weapon, not a quality.
+function Loot.IsRarity(item, want)
+    if want == nil then return true end
+    if want == "Iconic" then return item.iconic == true or item.quality == "Iconic" end
+    return item.quality == want
+end
 Loot.TIERS = { "As found", "Tier 1", "Tier 2", "Tier 3", "Tier 4", "Tier 5", "Tier 5+", "Tier 5++" }
 local STACKS = { Con_ = true, Gad_ = true, Gen_ = true }     -- kinds that come several at a time
 
@@ -48,7 +55,7 @@ function Loot.Pool(kind, rarity)
     local want = rarity and rarity > 1 and Loot.RARITIES[rarity] or nil
     local out = {}
     for _, item in ipairs(catalogue.items) do
-        if not item.quest and HasPrefix(item.type, prefixes) and (want == nil or item.quality == want) then
+        if not item.quest and HasPrefix(item.type, prefixes) and Loot.IsRarity(item, want) then
             out[#out + 1] = item
         end
     end
@@ -129,6 +136,8 @@ local function GiveRolled(player, rolled)
     return given
 end
 
+Loot.ApplyTier, Loot.TierOf = ApplyTier, TierOf
+
 ---Rolls loot straight into the inventory.
 function Loot.Give(count)
     Core.Defer("loot", function()
@@ -145,6 +154,12 @@ end
 local function DropOne(lm, player, itemID, pos)
     if pcall(function() lm:SpawnItemDrop(player, itemID, pos) end) then return true end
     return pcall(function() lm:SpawnItemDrop(player, itemID, pos, Quaternion.new(0, 0, 0, 1)) end)
+end
+
+---Drops one item the player owns on the ground in front of them. Returns whether the game took the request.
+function Loot.DropOwned(player, itemID)
+    local here, f = player:GetWorldPosition(), player:GetWorldForward()
+    return DropOne(Game.GetLootManager(), player, itemID, Vector4.new(here.x + f.x * 2, here.y + f.y * 2, here.z + 0.4, 1))
 end
 
 ---Rolls loot and drops it on the ground in front of the player.
@@ -269,7 +284,9 @@ function Loot.ReadSlots()
                     slot.partName = Describe(s.installedPart)
                 end
             end)
-            edit.slots[#edit.slots + 1] = slot
+            -- A weapon's own built-in parts (receiver, barrel, magazine) sit in slots too. They have no
+            -- name in the game and taking them out breaks the weapon, so they are not offered.
+            if not (slot.part and slot.partName == "item") then edit.slots[#edit.slots + 1] = slot end
         end
     end)
     if not ok then Core.LogOnce("loot editor slots: " .. tostring(err)) end
@@ -573,8 +590,10 @@ local function DrawEditor(now)
     for i, slot in ipairs(edit.slots) do
         ImGui.PushID(i)
         ImGui.AlignTextToFramePadding()
-        Theme.Text(Theme.current.accent, slot.label)
-        ImGui.SameLine(190)
+        local labelW = 250 * (tonumber(Config.data.settings.fontScale) or 1)
+        Theme.Text(Theme.current.accent, W.Fit(slot.label, labelW - 12))
+        W.Tooltip(slot.label)
+        ImGui.SameLine(labelW)
         if slot.part then ImGui.Text(slot.partName or "installed") else W.Dim("empty") end
         ImGui.SameLine()
         if ImGui.SmallButton(edit.picking == i and "Close" or (slot.part and "Replace" or "Install")) then
@@ -592,6 +611,9 @@ local function DrawEditor(now)
     W.Tooltip("Use this after changing the item in the game's own inventory screen.")
     W.Help("Parts are created for you, so nothing has to be in your inventory. A removed part may be destroyed, as when you swap mods in the game.")
 end
+
+Loot.DrawEditor = DrawEditor
+Loot.DrawSpawner = DrawSpawner
 
 function Loot.Draw(now)
     if not Core.Player() then

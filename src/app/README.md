@@ -1,4 +1,4 @@
-# Night City Menu 2.0
+# Night City Menu 2.1
 
 A trainer / mod menu for Cyberpunk 2077 built on Cyber Engine Tweaks. Single-player only.
 It opens together with the CET overlay (the `~` key by default).
@@ -6,7 +6,7 @@ It opens together with the CET overlay (the `~` key by default).
 ## Requirements
 - Cyberpunk 2077 (developed and tested on patch 2.51)
 - Cyber Engine Tweaks for your game patch
-- Optional: **Codeware**, only for the Spawner page (spawning NPCs and vehicles). Everything else works without it.
+- Optional: **Codeware**, for the Spawner page (spawning NPCs and vehicles) and the item pictures in the Armory. Everything else works without it.
 
 ## Install
 Unpack the archive into your Cyberpunk 2077 folder (or install it with a mod manager). The files belong in
@@ -28,10 +28,11 @@ that folder.
   combat statistics, kill feed, vitals bars with a low-health warning; every overlay can be moved
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
   quest facts
-- **Inventory**: give any item in the game: search, categories, favourites, recently given, kits (a set of items in one click),
-  give by TweakDB ID
-- **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
-  (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
+- **Armory**: everything that can be given or spawned, in one place. Tabs for weapons, gear (clothing and cyberware), items & mods
+  and vehicles: pick a class, filter by rarity, iconic or favourites, search, then see the game's own picture of the entry, its
+  description and numbers, and give, equip, drop or spawn it. Quick give (crafting components, recently given, kits, give by
+  TweakDB ID), Loot roll (random gear by kind, rarity and tier, dropped or given) and the Editor (live numbers of an item you
+  own; change its tier, mods and attachments; duplicate or remove it)
 - **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
