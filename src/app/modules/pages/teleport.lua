@@ -164,8 +164,87 @@ function Teleport.Order(sort, pos)
     return order
 end
 
+-- Beacon: a temporary mark, not saved ------------------------------------------------------------------------
+
+---Drops the beacon where you stand (or moves it there). Location markers and the compass show it.
+function Teleport.SetBeacon()
+    local player = Core.Player()
+    if not player then Core.Notify("Load a save first.", "warn") return false end
+    local h = Here(player)
+    Teleport.beacon = { x = h.x, y = h.y, z = h.z, yaw = h.yaw }
+    Core.Notify("Beacon dropped here. Location markers and the compass point to it.", "info")
+    return true
+end
+
+function Teleport.ClearBeacon()
+    if not Teleport.beacon then return false end
+    Teleport.beacon = nil
+    Core.Notify("Beacon removed.", "info")
+    return true
+end
+
+function Teleport.ToBeacon()
+    local b = Teleport.beacon
+    if not b then Core.Notify("There is no beacon. Drop one first.", "info") return false end
+    return Teleport.To(b, "the beacon")
+end
+
+-- Another save is another place: the beacon does not carry over.
+Core.OnSessionStart(function() Teleport.beacon = nil end)
+
 ---The last map pin the menu saw, or nil: { x, y, z }.
 function Teleport.Pin() return travel.pin end
+
+-- The tracked quest objective ----------------------------------------------------------------------------------
+-- The journal knows which objective is tracked; the map knows where its markers are. An objective can have
+-- several markers (or none, while it is only a line of text), so the nearest one is used.
+
+local quest = { at = -math.huge, target = nil }
+
+local function ReadQuestTarget()
+    local player = Core.Player()
+    if not player then return nil end
+    local here = player:GetWorldPosition()
+    local journal = Game.GetJournalManager()
+    local entry = journal:GetTrackedEntry()
+    if not entry then return nil end
+    local hash = journal:GetEntryHash(entry)
+    local results = { Game.GetMappinSystem():GetQuestMappinPositionsByObjective(hash) }
+    local best, bestDist = nil, math.huge
+    local function consider(p)
+        local ok, x, y, z = pcall(function() return p.x, p.y, p.z end)
+        if not ok or type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return end
+        if x ~= x or y ~= y or z ~= z or (x == 0 and y == 0) then return end
+        local d = (x - here.x) ^ 2 + (y - here.y) ^ 2
+        if d < bestDist then best, bestDist = { x = x, y = y, z = z }, d end
+    end
+    for _, value in ipairs(results) do
+        if type(value) == "table" then
+            for _, p in ipairs(value) do consider(p) end
+        end
+    end
+    return best
+end
+
+---Where the tracked quest objective is, or nil when nothing is tracked or it has no marker. Read once a second.
+function Teleport.QuestTarget()
+    if Core.time - quest.at >= 1 then
+        quest.at = Core.time
+        local ok, target = pcall(ReadQuestTarget)
+        quest.target = ok and target or nil
+        -- Said once, so the log shows whether the game answers this on the installed patch.
+        if not ok and not quest.saidFail then
+            quest.saidFail = true
+            Core.Log("warn", "Quest marker: could not read the tracked objective: " .. tostring(target))
+        elseif ok and target and not quest.saidFound then
+            quest.saidFound = true
+            Core.Log("info", "Quest marker: tracked objective found on the map")
+        end
+    end
+    return quest.target
+end
+
+Core.OnSessionStart(function() quest.at, quest.target = -math.huge, nil end)
 
 -- Sharing saved locations ---------------------------------------------------------------------------------
 -- The whole list travels as one line of text. It is only ever read as names and coordinates.
@@ -265,6 +344,14 @@ local function DrawTravel()
     if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
     ImGui.SameLine()
     if W.Button("Teleport to where I look") then Core.Defer("teleport to look", Teleport.ToLook) end
+    if W.Button(Teleport.beacon and "Move beacon here" or "Drop a beacon here") then Core.Defer("beacon", Teleport.SetBeacon) end
+    if Teleport.beacon then
+        ImGui.SameLine()
+        if W.Button("Teleport to beacon") then Core.Defer("teleport to beacon", Teleport.ToBeacon) end
+        ImGui.SameLine()
+        if W.Button("Remove beacon") then Teleport.ClearBeacon() end
+    end
+    W.Help("A beacon is a temporary mark that is not saved. Switch on Location markers or the Compass (Aim & ESP page) to see it on screen.")
     W.Help("Open the map and place or track a pin; the menu remembers the last one. You cannot die for 10 seconds after a pin teleport, and Back returns you if you land somewhere bad.")
 end
 

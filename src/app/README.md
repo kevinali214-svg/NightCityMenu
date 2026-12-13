@@ -24,8 +24,8 @@ that folder.
   always critical, headshot damage, one-hit kills, damage multiplier, kill and freeze auras, aim powers, weapon builds
 - **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
   distance, health, snaplines, off-screen arrows), chams, radar, custom crosshair, world ESP (loot containers,
-  dropped items, vehicles), target info, threat counter, compass, location markers, hit marker, damage numbers,
-  combat statistics, kill feed, vitals bars with a low-health warning
+  dropped items, vehicles), target info, threat counter, compass (tracked quest, map pin, saved locations), location markers, hit marker, damage numbers,
+  combat statistics, kill feed, vitals bars with a low-health warning; every overlay can be moved
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
   quest facts
 - **Inventory**: give any item in the game: search, categories, favourites, recently given, kits (a set of items in one click),
@@ -35,7 +35,7 @@ that folder.
 - **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
-- **Teleport**: map pin, where you look, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
+- **Teleport**: map pin, where you look, a temporary beacon, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game

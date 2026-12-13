@@ -903,7 +903,7 @@ local function DrawThreat(dl, v)
     local tw = 0
     pcall(function() tw = ImGui.CalcTextSize(label) end)
     if type(tw) ~= "number" then tw = 0 end
-    local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.085 + ((Features.byId.compass and Features.byId.compass.enabled) and 28 or 0)
+    local x, y = cam.sw * v.posThreatX / 100 - tw / 2, cam.sh * v.posThreatY / 100 + ((Features.byId.compass and Features.byId.compass.enabled) and 28 or 0)
     W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
     Text(dl, x, y, Theme.U32(RED), Theme.U32(BLACK, 0.8), label)
 end
@@ -913,6 +913,20 @@ end
 local function Pin()
     local ok, pin = pcall(function() return require("modules/pages/teleport").Pin() end)
     if ok and type(pin) == "table" and type(pin.x) == "number" and type(pin.y) == "number" then return pin end
+    return nil
+end
+
+---The tracked quest objective's position, or nil.
+local function QuestTarget()
+    local ok, q = pcall(function() return require("modules/pages/teleport").QuestTarget() end)
+    if ok and type(q) == "table" and type(q.x) == "number" and type(q.y) == "number" then return q end
+    return nil
+end
+
+---The beacon dropped from the Teleport page or its hotkey, or nil.
+local function Beacon()
+    local ok, b = pcall(function() return require("modules/pages/teleport").beacon end)
+    if ok and type(b) == "table" and type(b.x) == "number" and type(b.y) == "number" and type(b.z) == "number" then return b end
     return nil
 end
 
@@ -929,7 +943,7 @@ end
 local compass = Features.Define({
     id = "compass", page = "visuals", group = "Compass",
     name = "Compass",
-    desc = "A compass strip at the top of the screen, with your map pin and saved locations marked on it.",
+    desc = "A compass strip at the top of the screen, with your tracked quest objective, map pin and saved locations marked on it.",
     enable = function() NeedsDrawing("compass", "The compass") end,
 })
 
@@ -948,7 +962,7 @@ local function DrawCompass(dl, v)
     if flat > 0.05 then heading.x, heading.y = cam.fx / flat, cam.fy / flat end
     local facing = Visuals.Bearing(heading.x, heading.y)
     local half = math.min(cam.sw * 0.22, 420)
-    local cx, y = cam.sw / 2, cam.sh * 0.03
+    local cx, y = cam.sw * v.posCompassX / 100, cam.sh * v.posCompassY / 100
     local white, shadow = Theme.U32(WHITE, 0.9), Theme.U32(BLACK, 0.8)
 
     W.RectFilled(dl, cx - half - 8, y - 4, cx + half + 8, y + 30, Theme.U32(BLACK, 0.35), 4)
@@ -983,6 +997,18 @@ local function DrawCompass(dl, v)
         end
     end
 
+    local beacon = Beacon()
+    if beacon then
+        local d = math.sqrt((beacon.x - cam.x) ^ 2 + (beacon.y - cam.y) ^ 2)
+        mark(beacon.x, beacon.y, VIOLET, string.format("Beacon  %.0f m", d))
+    end
+    if v.compassQuest then
+        local q = QuestTarget()
+        if q then
+            local d = math.sqrt((q.x - cam.x) ^ 2 + (q.y - cam.y) ^ 2)
+            mark(q.x, q.y, YELLOW, string.format("Quest  %.0f m", d))
+        end
+    end
     if v.compassPin then
         local pin = Pin()
         if pin then
@@ -1030,6 +1056,8 @@ local function DrawMarkers(dl, v)
         local pin = Pin()
         if pin then mark(pin.x, pin.y, (type(pin.z) == "number" and pin.z or cam.z) + 1, ORANGE, "Map pin") end
     end
+    local beacon = Beacon()
+    if beacon then mark(beacon.x, beacon.y, beacon.z + 1, VIOLET, "Beacon") end
 end
 
 -- Hits: markers, damage numbers and statistics ------------------------------------------------------------------
@@ -1180,7 +1208,7 @@ require("modules/pages/player").AddHitListener(function(hitEvent, target)
     Visuals.OnHit(damage, id, key, x, y, z)
 end)
 
-local function DrawHits(dl)
+local function DrawHits(dl, v)
     local shadow = Theme.U32(BLACK, 0.8)
     if hitMarker.enabled then
         local age, killAge = Core.time - hits.markAt, Core.time - hits.killAt
@@ -1217,7 +1245,7 @@ local function DrawHits(dl)
                 local tw = 0
                 pcall(function() tw = ImGui.CalcTextSize(k.text) end)
                 if type(tw) ~= "number" then tw = 0 end
-                Text(dl, cam.sw - 40 - tw, cam.sh * 0.32 + row * 20, Theme.U32(k.streak and YELLOW or WHITE, alpha), Theme.U32(BLACK, 0.8 * alpha), k.text)
+                Text(dl, cam.sw * v.posFeedX / 100 - tw, cam.sh * v.posFeedY / 100 + row * 20, Theme.U32(k.streak and YELLOW or WHITE, alpha), Theme.U32(BLACK, 0.8 * alpha), k.text)
                 row = row + 1
             end
         end
@@ -1229,7 +1257,7 @@ local function DrawHits(dl)
         local tw = 0
         pcall(function() tw = ImGui.CalcTextSize(label) end)
         if type(tw) ~= "number" then tw = 0 end
-        local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.93
+        local x, y = cam.sw * v.posStatsX / 100 - tw / 2, cam.sh * v.posStatsY / 100
         W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
         Text(dl, x, y, Theme.U32(WHITE, 0.95), shadow, label)
     end
@@ -1265,7 +1293,7 @@ local function DrawSpeedo(dl, v)
     local label = string.format("%3.0f %s", now, unit[1])
     local best = string.format("top %.0f", top)
     local w = 220
-    local x, y = cam.sw / 2 - w / 2, cam.sh * 0.86
+    local x, y = cam.sw * v.posSpeedoX / 100 - w / 2, cam.sh * v.posSpeedoY / 100
     local shadow = Theme.U32(BLACK, 0.8)
     W.RectFilled(dl, x - 10, y - 6, x + w + 10, y + 34, Theme.U32(BLACK, 0.45), 4)
     Text(dl, x, y, Theme.U32(WHITE), shadow, label)
@@ -1339,7 +1367,7 @@ local vitalsFeature = Features.Define({
 
 local function DrawVitals(dl, v)
     local shadow = Theme.U32(BLACK, 0.8)
-    local x, y, w = 28, cam.sh * 0.46, 150
+    local x, y, w = cam.sw * v.posVitalsX / 100, cam.sh * v.posVitalsY / 100, 150
     local row = 0
     for _, def in ipairs(VITALS) do
         local pct = vitals.pools[def[1]]
@@ -1484,7 +1512,7 @@ function Visuals.DrawOverlay()
             if not fine then Core.LogOnce("speedometer: " .. tostring(err)) end
         end
         if WantsHits() and ImGui.ImDrawListAddLine then
-            local fine, err = pcall(DrawHits, dl)
+            local fine, err = pcall(DrawHits, dl, v)
             if not fine then Core.LogOnce("hits: " .. tostring(err)) end
         end
         if crosshair.enabled and ImGui.ImDrawListAddLine and not (v.crossHideAds and Core.IsAiming(player)) then
@@ -1679,9 +1707,10 @@ combatStats.draw = function()
 end
 
 compass.draw = function()
+    Check("Show the tracked quest objective##compass", "compassQuest")
     Check("Show the map pin##compass", "compassPin")
     Check("Show saved locations##compass", "compassLocations")
-    W.Help("North is red. A marker at the end of the strip is behind you on that side; turn towards it and its name and distance appear. Saved locations use the range set under Location markers.")
+    W.Help("The quest marker is yellow, the map pin orange, saved locations green. North is red. A marker at the end of the strip is behind you on that side; turn towards it and its name and distance appear. Saved locations use the range set under Location markers.")
 end
 
 markers.draw = function()
@@ -1715,6 +1744,43 @@ crosshair.draw = function()
     Check("Hide while aiming down sights##cross", "crossHideAds")
     Check("Turn red over an enemy##cross", "crossReact")
     W.Help("Hidden with the rest of the overlay while the game is paused or in a menu.")
+end
+
+-- Overlay layout: where each overlay sits ------------------------------------------------------------------------
+
+Visuals.LAYOUT = {
+    { "Compass", "Compass", 50, 3 }, { "Threat", "Threat counter", 50, 8.5 }, { "Vitals", "Vitals", 1.5, 46 },
+    { "Feed", "Kill feed", 98, 32 }, { "Speedo", "Speedometer", 50, 86 }, { "Stats", "Combat statistics", 50, 93 },
+}
+
+function Visuals.ResetLayout()
+    local v = Values()
+    for _, row in ipairs(Visuals.LAYOUT) do
+        v["pos" .. row[1] .. "X"], v["pos" .. row[1] .. "Y"] = row[3], row[4]
+    end
+    Config.Touch()
+end
+
+---Drawn under the page's toggles.
+function Visuals.DrawActions()
+    W.Section("Overlay layout", "where each overlay sits, in % of the screen")
+    local v = Values()
+    for _, row in ipairs(Visuals.LAYOUT) do
+        ImGui.PushID("layout" .. row[1])
+        ImGui.AlignTextToFramePadding()
+        ImGui.Text(row[2])
+        ImGui.SameLine(170)
+        for _, axis in ipairs({ "X", "Y" }) do
+            local key = "pos" .. row[1] .. axis
+            ImGui.SetNextItemWidth(150)
+            local value, used = ImGui.SliderFloat("##" .. axis, v[key], 0, 100, (axis == "X" and "across %.1f%%" or "down %.1f%%"))
+            if used and type(value) == "number" then v[key] = value; Config.Touch() end
+            if axis == "X" then ImGui.SameLine() end
+        end
+        ImGui.PopID()
+    end
+    if W.Button("Reset layout") then Visuals.ResetLayout() end
+    W.Help("Move an overlay that covers part of the game's own HUD. The radar has its own corner setting; target info stays by the crosshair.")
 end
 
 Features.byId.chams.draw = function()

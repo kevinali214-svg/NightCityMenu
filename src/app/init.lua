@@ -73,6 +73,9 @@ hotkey("cleanscreen", "Clean screen: hide / show everything the menu draws over 
 for slot = 1, 3 do
     hotkey("tpslot" .. slot, "Teleport to saved location " .. slot, function() Core.Defer("teleport", function() Teleport.ToSlot(slot) end) end)
 end
+hotkey("beacon", "Beacon: drop or move it here", function() Core.Defer("beacon", Teleport.SetBeacon) end)
+hotkey("beaconclear", "Beacon: remove it", Teleport.ClearBeacon)
+hotkey("tpbeacon", "Teleport to the beacon", function() Core.Defer("teleport to beacon", Teleport.ToBeacon) end)
 hotkey("tpnext", "Teleport to the next saved location", function() Core.Defer("teleport", function() Teleport.Cycle(1) end) end)
 hotkey("tpprev", "Teleport to the previous saved location", function() Core.Defer("teleport", function() Teleport.Cycle(-1) end) end)
 hotkey("tppin", "Teleport to the map pin", function() Core.Defer("teleport to pin", Teleport.ToPin) end)

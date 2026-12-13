@@ -16,6 +16,7 @@ local function Defaults()
             compactRows = true,     -- toggles on one line; descriptions as tooltips
             fontScale = 1.0,
             toasts = true,
+            welcomeDone = false,   -- the Getting started card on Home has been dismissed
             toastSeconds = 3.5,    -- how long a toast stays
             hudWarnings = false,    -- also show the game's own on-screen warning text
             hud = true,             -- show active-features HUD when the overlay is closed
@@ -104,7 +105,15 @@ local function Defaults()
             espWhen = 1,            -- ESP: 1 always, 2 with a weapon out, 3 while aiming
             vitalsWarn = true,      -- vitals: red screen edge at low health
             vitalsWarnAt = 30,      -- % of health
+            -- Where each overlay sits, in % of the screen (Aim & ESP > Overlay layout).
+            posCompassX = 50, posCompassY = 3,
+            posThreatX = 50, posThreatY = 8.5,
+            posVitalsX = 1.5, posVitalsY = 46,
+            posFeedX = 98, posFeedY = 32,
+            posSpeedoX = 50, posSpeedoY = 86,
+            posStatsX = 50, posStatsY = 93,
             compassPin = true,      -- compass: show the map pin
+            compassQuest = true,    -- compass: show the tracked quest objective
             compassLocations = false,   -- compass: show saved locations within the marker range
             markerRange = 500,      -- location markers: metres
             markerPin = true,       -- location markers: also mark the map pin
@@ -159,6 +168,9 @@ local RANGES = {
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
         regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
+        posCompassX = { 0, 100 }, posCompassY = { 0, 100 }, posThreatX = { 0, 100 }, posThreatY = { 0, 100 },
+        posVitalsX = { 0, 100 }, posVitalsY = { 0, 100 }, posFeedX = { 0, 100 }, posFeedY = { 0, 100 },
+        posSpeedoX = { 0, 100 }, posSpeedoY = { 0, 100 }, posStatsX = { 0, 100 }, posStatsY = { 0, 100 },
         markerRange = { 50, 5000 }, espWhen = { 1, 3 }, vitalsWarnAt = { 5, 90 }, speedoUnit = { 1, 2 }, breakMinutes = { 10, 240 }, espBoxStyle = { 1, 2 }, weatherMinutes = { 1, 60 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },

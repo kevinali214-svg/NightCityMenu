@@ -286,6 +286,17 @@ Game = obj({
         GetActiveCameraForward = function() return { x = 0, y = 1, z = 0 } end,
         GetActiveCameraRight = function() return { x = 1, y = 0, z = 0 } end,
     }, "camera") end,
+    GetJournalManager = function() return obj({
+        GetTrackedEntry = function() return world.trackedObjective end,
+        GetEntryHash = function(_, entry) return entry and entry.hash or 0 end,
+    }, "journal") end,
+    GetMappinSystem = function() return obj({
+        -- Like CET: the result first, then the "out" array.
+        GetQuestMappinPositionsByObjective = function(_, hash)
+            local list = world.objectivePositions and world.objectivePositions[hash]
+            return list ~= nil, list or {}
+        end,
+    }, "mappins") end,
     GetTeleportationFacility = function() return obj({
         Teleport = function(_, who, pos, angles)
             assert(who ~= nil and type(pos) == "table" and type(pos.x) == "number", "Teleport args")
@@ -1795,6 +1806,66 @@ if not CHAOS then
             cfg.values.crossReact, cfg.values.vitalsWarnAt, cfg.values.espWhen = false, 30, 1
             VZ.hits.feed, VZ.hits.streak = {}, 0
         end
+    end
+
+    -- The tracked quest objective: nearest marker of the tracked objective, nil when nothing is tracked
+    do
+        local TP5 = M("modules/pages/teleport")
+        local function settle() for i = 1, 12 do frame(0.1) end end
+        world.trackedObjective, world.objectivePositions = nil, nil
+        settle()
+        if not CHAOS then check(TP5.QuestTarget() == nil, "quest marker: nothing tracked gives no marker") end
+        local here = Game.GetPlayer():GetWorldPosition()
+        world.trackedObjective = { hash = 4242 }
+        world.objectivePositions = { [4242] = {
+            { x = here.x + 900, y = here.y, z = here.z }, { x = here.x + 40, y = here.y + 30, z = here.z + 2 }, { x = 0, y = 0, z = 0 }, { x = "bad" },
+        } }
+        settle()
+        local q = TP5.QuestTarget()
+        if not CHAOS then
+            check(type(q) == "table" and math.abs(q.x - (here.x + 40)) < 0.01 and math.abs(q.y - (here.y + 30)) < 0.01, "quest marker: the nearest usable marker of the tracked objective is used")
+        end
+        if not BARE then
+            cfg.values.compassQuest = true
+            F.Set("compass", true, true)
+            settle()
+            check(F.byId.compass.enabled, "quest marker: the compass draws it without errors")
+            cfg.values.compassQuest = false
+            settle()
+            F.Set("compass", false, true)
+            cfg.values.compassQuest = true
+        end
+        world.objectivePositions = { [4242] = {} }
+        settle()
+        if not CHAOS then check(TP5.QuestTarget() == nil, "quest marker: an objective without a marker gives none") end
+        world.trackedObjective, world.objectivePositions = nil, nil
+        settle()
+    end
+
+    -- Overlay layout, the beacon and the getting-started card
+    do
+        local TP4 = M("modules/pages/teleport")
+        for _, row in ipairs(VZ.LAYOUT) do
+            check(cfg.values["pos" .. row[1] .. "X"] == row[3] and cfg.values["pos" .. row[1] .. "Y"] == row[4], "layout: " .. row[2] .. " starts at its default place")
+        end
+        cfg.values.posVitalsX, cfg.values.posFeedY = 60, 70
+        VZ.ResetLayout()
+        check(cfg.values.posVitalsX == 1.5 and cfg.values.posFeedY == 32, "layout: Reset puts every overlay back")
+
+        check(TP4.ToBeacon() == false and TP4.ClearBeacon() == false, "beacon: nothing to go to or remove before one is dropped")
+        check(TP4.SetBeacon() == true and type(TP4.beacon) == "table" and type(TP4.beacon.x) == "number", "beacon: dropped where you stand")
+        if not BARE then
+            for _, id in ipairs({ "compass", "locmarkers", "vitals", "speedo", "combatstats", "killfeed", "threat" }) do F.Set(id, true, true) end
+            cfg.values.posCompassY, cfg.values.posStatsX = 0, 100
+            for i = 1, 8 do frame(0.1) end
+            check(F.byId.compass.enabled and F.byId.locmarkers.enabled, "the beacon and moved overlays draw without errors")
+            for _, id in ipairs({ "compass", "locmarkers", "vitals", "speedo", "combatstats", "killfeed", "threat" }) do F.Set(id, false, true) end
+            VZ.ResetLayout()
+        end
+        check(TP4.ToBeacon() ~= false, "beacon: you can teleport to it")
+        check(TP4.ClearBeacon() == true and TP4.beacon == nil, "beacon: removed")
+        frame(0.05)
+        check(cfg.settings.welcomeDone == true or cfg.settings.welcomeDone == false, "the getting-started card has a remembered state")
     end
 
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted

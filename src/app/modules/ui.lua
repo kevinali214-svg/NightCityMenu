@@ -10,7 +10,7 @@ local W = require("modules/widgets")
 
 local Player = require("modules/pages/player")
 local Combat = require("modules/pages/combat")
-require("modules/pages/visuals")
+local Visuals = require("modules/pages/visuals")
 local Progression = require("modules/pages/progression")
 local Inventory = require("modules/pages/inventory")
 local Loot = require("modules/pages/loot")
@@ -29,7 +29,7 @@ local PAGES = {
     { id = "home",        title = "Home",        blurb = "Status, quick actions and your favourites.", custom = function(now) UI.DrawHome(now) end },
     { id = "player",      title = "Player",      blurb = "Survival, cyberware and police.",            actions = Player.DrawActions },
     { id = "combat",      title = "Combat",      blurb = "Weapon behaviour and damage.",               actions = Combat.DrawActions },
-    { id = "visuals",     title = "Aim & ESP",   blurb = "Aimbot, ESP overlay and chams." },
+    { id = "visuals",     title = "Aim & ESP",   blurb = "Aimbot, ESP, radar and on-screen overlays.", actions = Visuals.DrawActions },
     { id = "progression", title = "Progression", blurb = "Level, street cred, points, skills, eddies.", custom = Progression.Draw },
     { id = "inventory",   title = "Inventory",   blurb = "Spawn any item in the game.",                custom = Inventory.Draw },
     { id = "loot",        title = "Loot",        blurb = "Spawn loot, change tiers, fit mods and attachments.", custom = Loot.Draw },
@@ -254,6 +254,18 @@ local function DrawSettings()
         Core.Notify("Settings reset to defaults. Saved locations, favourites, snippets, builds and profiles were kept.", "warn")
     end
 
+    W.Section("About", "Night City Menu " .. tostring(Core.version))
+    W.KeyValue("Cyber Engine Tweaks", W.hasDrawList and "drawing supported" or "old version: overlays unavailable")
+    W.KeyValue("Codeware", (E.Available()) and "found" or "not found: the Spawner page needs it")
+    W.KeyValue("Toggles", tostring(#Features.list))
+    W.Wrapped("New in version 2: the Home page and a new look, Aim & ESP (aimbot, ESP, radar, compass, overlays), Loot (spawner and editor), "
+        .. "profiles, kits, hold keys, and a long list of new toggles on every page.")
+    W.Wrapped("A single-player menu. It changes nothing outside your own game, and nothing of it is kept in your save files except what you "
+        .. "change yourself (items, levels, quest facts).")
+    if Config.data.settings.welcomeDone == true then
+        if ImGui.SmallButton("Show the Getting started card again") then Config.data.settings.welcomeDone = false; Config.Touch() end
+    end
+
     W.Section("Diagnostics", string.format("v%s", Core.version))
     W.KeyValue("Save loaded", Core.InGame() and "yes" or "no")
     W.KeyValue("Active toggles", Features.CountActive())
@@ -306,6 +318,15 @@ function UI.DrawHome(now)
     local c = Core.cache
     local inGame = Core.InGame() and c.valid
     local gap = 8
+
+    if Config.data.settings.welcomeDone ~= true then
+        W.Section("Getting started", "four things worth knowing")
+        W.Wrapped("1. This window opens and closes with the Cyber Engine Tweaks overlay key. Toggles keep working while it is closed.")
+        W.Wrapped("2. Every toggle and most actions can be bound to a key: CET overlay -> Bindings -> Night City Menu.")
+        W.Wrapped("3. Search at the top right finds any toggle. Right-click a toggle's name to pin it to your favourites.")
+        W.Wrapped("4. If anything goes wrong, Panic switches everything off at once, and Settings -> Diagnostics shows what happened.")
+        if W.Primary("Got it", 100) then Config.data.settings.welcomeDone = true; Config.Touch() end
+    end
 
     W.Section("Status", inGame and "save loaded" or "no save loaded")
     if inGame then
