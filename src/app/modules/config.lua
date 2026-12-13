@@ -98,6 +98,7 @@ local function Defaults()
             espBoxStyle = 1,        -- 1 full box, 2 corners only
             crossHideAds = false,   -- custom crosshair: hidden while aiming down sights
             espFade = false,        -- ESP: far NPCs are drawn fainter
+            radarWaypoints = true,  -- radar: quest objective, map pin and beacon
             radarNorthUp = false,   -- radar: north at the top instead of the way you look
             speedoUnit = 1,         -- speedometer: 1 km/h, 2 mph
             breakMinutes = 60,      -- break reminder
@@ -116,6 +117,7 @@ local function Defaults()
             compassQuest = true,    -- compass: show the tracked quest objective
             compassLocations = false,   -- compass: show saved locations within the marker range
             markerRange = 500,      -- location markers: metres
+            markerQuest = true,     -- location markers: also mark the tracked quest objective
             markerPin = true,       -- location markers: also mark the map pin
             fovValue = 90,          -- custom field of view, degrees
             zoomFov = 20,

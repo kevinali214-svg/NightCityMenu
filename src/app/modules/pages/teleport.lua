@@ -246,6 +246,20 @@ end
 
 Core.OnSessionStart(function() quest.at, quest.target = -math.huge, nil end)
 
+---Teleports to the tracked quest objective's nearest marker.
+function Teleport.ToQuest()
+    quest.at = -math.huge                  -- read it fresh: the tracked quest may just have changed
+    local q = Teleport.QuestTarget()
+    if not q then
+        Core.Notify("No quest marker: track a quest in the journal. Objectives without a map marker cannot be reached this way.", "warn")
+        return false
+    end
+    return Core.WithPlayer("Teleport", function(player)
+        Protect(player, 10)
+        Teleport.To({ x = q.x, y = q.y, z = q.z + 1.5, yaw = player:GetWorldYaw() }, "quest objective")
+    end)
+end
+
 -- Sharing saved locations ---------------------------------------------------------------------------------
 -- The whole list travels as one line of text. It is only ever read as names and coordinates.
 
@@ -342,6 +356,9 @@ end
 local function DrawTravel()
     W.Section("Travel", travel.pin and string.format("pin at %.0f, %.0f, %.0f", travel.pin.x, travel.pin.y, travel.pin.z) or "no map pin yet")
     if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
+    ImGui.SameLine()
+    if W.Button("Teleport to quest objective") then Core.Defer("teleport to quest", Teleport.ToQuest) end
+    W.Tooltip("Goes to the nearest marker of the quest you are tracking. Arriving early can skip steps a quest expects, so save first.")
     ImGui.SameLine()
     if W.Button("Teleport to where I look") then Core.Defer("teleport to look", Teleport.ToLook) end
     if W.Button(Teleport.beacon and "Move beacon here" or "Drop a beacon here") then Core.Defer("beacon", Teleport.SetBeacon) end

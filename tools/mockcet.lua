@@ -1835,8 +1835,31 @@ if not CHAOS then
             F.Set("compass", false, true)
             cfg.values.compassQuest = true
         end
+        -- The same objective on the radar and the on-screen markers, and teleporting to it
+        do
+            local VZ5 = M("modules/pages/visuals")
+            local found = false
+            for _, p in ipairs(VZ5.Waypoints()) do if p.label == "Quest" then found = true end end
+            if not CHAOS then check(found, "quest marker: listed among the waypoints") end
+            if not BARE then
+                for _, id in ipairs({ "radar", "locmarkers" }) do F.Set(id, true, true) end
+                for _, up in ipairs({ false, true }) do cfg.values.radarNorthUp = up; settle() end
+                check(F.byId.radar.enabled and F.byId.locmarkers.enabled, "quest marker: the radar and location markers draw it without errors")
+                for _, id in ipairs({ "radar", "locmarkers" }) do F.Set(id, false, true) end
+                cfg.values.radarNorthUp = false
+            end
+            local before = world.teleports
+            local went = TP5.ToQuest()
+            frame(0.1)
+            if not CHAOS then check(went ~= false and world.teleports == before + 1, "quest marker: teleporting goes to the objective") end
+        end
         world.objectivePositions = { [4242] = {} }
         settle()
+        do
+            local before = world.teleports
+            local went = TP5.ToQuest()
+            if not CHAOS then check(went == false and world.teleports == before, "quest marker: no teleport when the objective has no marker") end
+        end
         if not CHAOS then check(TP5.QuestTarget() == nil, "quest marker: an objective without a marker gives none") end
         world.trackedObjective, world.objectivePositions = nil, nil
         settle()

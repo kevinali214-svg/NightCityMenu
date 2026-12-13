@@ -35,7 +35,7 @@ that folder.
 - **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
-- **Teleport**: map pin, where you look, a temporary beacon, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
+- **Teleport**: map pin, tracked quest objective, where you look, a temporary beacon, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game

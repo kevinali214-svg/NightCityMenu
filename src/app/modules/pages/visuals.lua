@@ -683,6 +683,16 @@ local function DrawRadar(dl, v)
         end
     end
 
+    -- Quest objective, map pin and beacon as diamonds; beyond the range they sit on the rim.
+    if v.radarWaypoints then
+        for _, p in ipairs(Visuals.Waypoints()) do
+            local px, py = Visuals.RadarPoint(p.x - cam.x, p.y - cam.y, heading.x, heading.y, r, v.radarRange)
+            local x, y, col = cx + px, cy + py, Theme.U32(p.color)
+            Line(dl, x, y - 5, x + 4, y, col, 1.5); Line(dl, x + 4, y, x, y + 5, col, 1.5)
+            Line(dl, x, y + 5, x - 4, y, col, 1.5); Line(dl, x - 4, y, x, y - 5, col, 1.5)
+        end
+    end
+
     -- You, pointing the way you look (always up unless north is up).
     local ax, ay = look.x * heading.y - look.y * heading.x, -(look.x * heading.x + look.y * heading.y)
     Tri(dl, cx + ax * 7, cy + ay * 7, cx - ax * 5 - ay * 5, cy - ay * 5 + ax * 5, cx - ax * 5 + ay * 5, cy - ay * 5 - ax * 5,
@@ -930,6 +940,16 @@ local function Beacon()
     return nil
 end
 
+---The places worth heading for right now: { x, y, z, color, label }.
+function Visuals.Waypoints()
+    local list = {}
+    local q, pin, beacon = QuestTarget(), Pin(), Beacon()
+    if q then list[#list + 1] = { x = q.x, y = q.y, z = q.z, color = YELLOW, label = "Quest" } end
+    if pin then list[#list + 1] = { x = pin.x, y = pin.y, z = pin.z, color = ORANGE, label = "Map pin" } end
+    if beacon then list[#list + 1] = { x = beacon.x, y = beacon.y, z = beacon.z, color = VIOLET, label = "Beacon" } end
+    return list
+end
+
 ---Compass bearing of a direction on the map, in degrees: 0 north, 90 east.
 function Visuals.Bearing(dx, dy)
     return math.deg(math.atan2(dx, dy)) % 360
@@ -1051,6 +1071,10 @@ local function DrawMarkers(dl, v)
             shown = shown + 1
             mark(loc.x, loc.y, loc.z + 1, GREEN, tostring(loc.name))
         end
+    end
+    if v.markerQuest then
+        local q = QuestTarget()
+        if q then mark(q.x, q.y, (type(q.z) == "number" and q.z or cam.z) + 1, YELLOW, "Quest") end
     end
     if v.markerPin then
         local pin = Pin()
@@ -1715,6 +1739,7 @@ end
 
 markers.draw = function()
     Slider("Range##markers", "markerRange", 50, 5000, "%d m")
+    Check("Also mark the tracked quest objective##markers", "markerQuest")
     Check("Also mark the map pin##markers", "markerPin")
     W.Help("Save locations on the Teleport page. The nearest 30 within range are marked.")
 end
@@ -1730,6 +1755,7 @@ radar.draw = function()
     Slider("Size##radar", "radarSize", 100, 400, "%d px")
     Combo("Corner##radar", "radarCorner", Visuals.RADAR_CORNERS)
     Check("Show World ESP finds##radar", "radarLoot")
+    Check("Show quest objective, map pin and beacon##radar", "radarWaypoints")
     Check("North at the top##radar", "radarNorthUp")
     W.Help("You are the arrow in the middle and up is the way you look. Enemies are red, everyone else blue; a tick above or below a dot means they are on another floor.")
 end
