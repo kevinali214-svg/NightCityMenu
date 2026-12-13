@@ -263,6 +263,19 @@ function Core.Distance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+---The name the game shows for an entity, or nil when it has none. Some objects answer with a bare
+---text reference ("LocKey#47008"); that is looked up, and dropped when the game has no text for it.
+function Core.DisplayName(ent)
+    local ok, n = pcall(function() return ent:GetDisplayName() end)
+    if not ok or type(n) ~= "string" or n == "" then return nil end
+    if n:sub(1, 7) == "LocKey#" then
+        local found, text = pcall(function() return Game.GetLocalizedText(n) end)
+        if found and type(text) == "string" and text ~= "" and text:sub(1, 7) ~= "LocKey#" then return text end
+        return nil
+    end
+    return n
+end
+
 function Core.Clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end

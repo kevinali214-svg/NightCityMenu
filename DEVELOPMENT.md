@@ -51,6 +51,9 @@ to load in the game, the loader keeps the previous build running and shows the e
   - A record's stat multipliers belong to the game's per-level formulas. Show the additive "...Base" stats of a record,
     and the finished stats only for an item the player owns (`modules/itemdata.lua`).
   - The HUD layer's virtual window is laid out in screen pixels.
+  - `GetDesiredSize` of an ink image returns the size it was given, not the picture's own. Only a widget that
+    sizes itself (`SetFitToContent(true)`) and is drawn at an opacity above zero reports the real size; the
+    picture module keeps a 1% copy for that.
 - The Armory page (`pages/armory.lua`) owns everything about items: its Quick give and Loot roll tabs draw parts of
   `pages/inventory.lua` and `pages/loot.lua`, which are no longer pages of their own.
 - Game pictures (`modules/picture.lua`) are widgets on the game's HUD layer, reached through Codeware. Pages only call

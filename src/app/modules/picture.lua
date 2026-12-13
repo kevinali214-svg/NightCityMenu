@@ -73,12 +73,24 @@ local function Ensure()
             panel:SetVisible(false)
             panel:Reparent(root, -1)
         end)
+        -- A second copy at its natural size, kept only to be measured: the game reports the size of a widget
+        -- that sizes itself, not of one given a size. Measured in game: a fully see-through widget is never
+        -- laid out and reports 0 x 0, so this one is drawn at 1% and sits behind the shown picture.
+        local probe
+        pcall(function()
+            probe = inkImage.new()
+            probe:SetName(CName.new("ncm_picture_probe"))
+            probe:SetFitToContent(true)
+            probe:SetOpacity(0.01)
+            probe:SetVisible(false)
+            probe:Reparent(root, -1)
+        end)
         local image = inkImage.new()
         image:SetName(CName.new("ncm_picture"))
         pcall(function() image:SetRenderTransformPivot(Vector2.new({ X = 0, Y = 0 })) end)
         image:SetVisible(false)
         image:Reparent(root, -1)
-        state.root, state.panel, state.image, state.key, state.hidden = root, panel, image, nil, true
+        state.root, state.panel, state.image, state.probe, state.key, state.hidden = root, panel, image, probe, nil, true
         Core.Log("info", "Picture: widget added to the HUD layer (" .. tostring(root) .. "), backdrop " .. (panel and "yes" or "no"))
     end)
     if not ok then
@@ -92,6 +104,7 @@ end
 local function Hide()
     if state.hidden or not state.image then return end
     state.hidden = true
+    pcall(function() if state.probe then state.probe:SetVisible(false) end end)
     pcall(function() state.image:SetVisible(false) end)
     pcall(function() if state.panel then state.panel:SetVisible(false) end end)
 end
@@ -111,11 +124,17 @@ end
 
 local function Apply(icon, rect, now)
     if not Ensure() then return end
-    local image = state.image
+    local image, probe = state.image, state.probe
     if state.key ~= icon.key then
         image:SetAtlasResource(icon.atlas)
         image:SetTexturePart(icon.part)
-        pcall(function() image:SetFitToContent(true) end)      -- natural size, so it can be measured
+        pcall(function() image:SetFitToContent(false) end)
+        if probe then
+            pcall(function()
+                probe:SetAtlasResource(icon.atlas)
+                probe:SetTexturePart(icon.part)
+            end)
+        end
         state.key, state.since = icon.key, now
     end
     local k = Picture.Scale()
@@ -129,28 +148,32 @@ local function Apply(icon, rect, now)
         end)
     end
 
-    -- Fit the picture into the box without changing its shape.
+    -- The picture's own size, read from the see-through copy every update: when the game reports it
+    -- late, the shown copy is corrected then, instead of staying stretched.
     local dw, dh = 0, 0
-    pcall(function()
-        local d = image:GetDesiredSize()
-        dw, dh = tonumber(d.X) or 0, tonumber(d.Y) or 0
-    end)
+    if probe then
+        pcall(function()
+            probe:SetVisible(true)
+            local d = probe:GetDesiredSize()
+            dw, dh = tonumber(d.X) or 0, tonumber(d.Y) or 0
+        end)
+    end
+    image:SetScale(Vector2.new({ X = 1, Y = 1 }))
     if dw > 1 and dh > 1 then
-        local s = math.min(bw / dw, bh / dh)
-        image:SetScale(Vector2.new({ X = s, Y = s }))
-        image:SetMargin(bx + (bw - dw * s) / 2, by + (bh - dh * s) / 2, 0, 0)
+        -- Fit it into the box without changing its shape.
+        local f = math.min(bw / dw, bh / dh)
+        image:SetSize(dw * f, dh * f)
+        image:SetMargin(bx + (bw - dw * f) / 2, by + (bh - dh * f) / 2, 0, 0)
         image:SetOpacity(1)
         image:SetVisible(true)
+        pcall(function() probe:SetMargin(bx + (bw - dw) / 2, by + (bh - dh) / 2, 0, 0) end)
     elseif now - state.since > 0.75 then
-        -- The game never told us the picture's size: fill the box instead of showing nothing.
-        pcall(function() image:SetFitToContent(false) end)
+        -- Not known yet: fill the box for now instead of showing nothing.
         image:SetSize(bw, bh)
-        image:SetScale(Vector2.new({ X = 1, Y = 1 }))
         image:SetMargin(bx, by, 0, 0)
         image:SetOpacity(1)
         image:SetVisible(true)
     else
-        -- Not measured yet. A hidden widget is never laid out, so it stays in the layout but see-through.
         image:SetMargin(bx, by, 0, 0)
         image:SetOpacity(0)
         image:SetVisible(true)
@@ -239,9 +262,10 @@ end
 
 ---Takes the widgets off the HUD. Called when the menu unloads and when another save is loaded.
 function Picture.Unload()
+    pcall(function() if state.root and state.probe then state.root:RemoveChild(state.probe) end end)
     pcall(function() if state.root and state.image then state.root:RemoveChild(state.image) end end)
     pcall(function() if state.root and state.panel then state.root:RemoveChild(state.panel) end end)
-    state.image, state.panel, state.root, state.key = nil, nil, nil, nil
+    state.image, state.probe, state.panel, state.root, state.key = nil, nil, nil, nil, nil
     state.rect, state.want, state.hidden = nil, nil, true
 end
 

@@ -730,7 +730,10 @@ function E.OnSession()
                 if ent then
                     pcall(function()
                         local name = ent:GetRecordID().value
-                        if name and name ~= "" then label, record = tostring(name), tostring(name) end
+                        if name and name ~= "" then
+                            record = tostring(name)
+                            label = (record:gsub("^[%w_]+%.", ""):gsub("_", " "))
+                        end
                     end)
                     -- The name the game shows for it, when the record has one ("Judy" for Character.Judy).
                     pcall(function()

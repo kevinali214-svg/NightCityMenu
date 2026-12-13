@@ -21,10 +21,7 @@ local Peds = {
 local function Describe(ent)
     local d = { npc = E.IsNPC(ent), vehicle = E.IsVehicle(ent), name = "?", record = "", health = nil, distance = nil, attitude = "" }
     pcall(function() d.record = tostring(ent:GetRecordID().value or "") end)
-    pcall(function()
-        local n = ent:GetDisplayName()
-        if type(n) == "string" and n ~= "" then d.name = n end
-    end)
+    d.name = Core.DisplayName(ent) or "?"
     if d.name == "?" and d.record ~= "" then d.name = (d.record:gsub("^[%w_]+%.", "")) end
     pcall(function()
         d.health = Game.GetStatPoolsSystem():GetStatPoolValue(ent:GetEntityID(), gamedataStatPoolType.Health, true)

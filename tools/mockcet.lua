@@ -449,20 +449,28 @@ for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifi
 end
 TweakDBID = { new = function(s) return { value = tostring(s) } end }
 -- The game's HUD widgets (Codeware): enough of them to follow what the picture module does.
-ink = { created = 0, attached = 0, removed = 0, visible = false, part = nil, margin = nil, scale = nil }
+ink = { created = 0, attached = 0, removed = 0, visible = false, part = nil, margin = nil, scale = nil, size = nil, natural = { X = 512, Y = 256 } }
 if not BARE then
     local function widget(kind)
+        local name = ""
+        -- What the tests look at is the shown picture, not the copy kept for measuring.
+        local function shown() return kind == "image" and not name:find("probe", 1, true) end
         return obj({
-            SetVisible = function(_, v) assert(type(v) == "boolean", "SetVisible needs a boolean") if kind == "image" then ink.visible = v end end,
+            SetVisible = function(_, v) assert(type(v) == "boolean", "SetVisible needs a boolean") if shown() then ink.visible = v end end,
             SetAtlasResource = function(_, a) assert(a ~= nil, "SetAtlasResource needs an atlas") end,
             SetTexturePart = function(_, part) assert(part ~= nil, "SetTexturePart needs a part") ink.part = part end,
-            GetDesiredSize = function() return { X = 512, Y = 256 } end,
+            GetDesiredSize = function() return ink.natural end,
+            SetFitToContent = function(_, v) assert(type(v) == "boolean", "SetFitToContent needs a boolean") end,
+            SetName = function(_, n) name = tostring(type(n) == "table" and (n.value or n.name or n[1]) or n) end,
             Reparent = function(_, root) assert(root ~= nil, "Reparent needs a parent") ink.attached = ink.attached + 1 end,
             SetMargin = function(_, l, t, r, b)
                 assert(type(l) == "number" and type(t) == "number" and type(r) == "number" and type(b) == "number", "SetMargin needs four numbers")
-                if kind == "image" then ink.margin = { l, t } end
+                if shown() then ink.margin = { l, t } end
             end,
-            SetSize = function(_, w, h) assert(type(w) == "number" and type(h) == "number", "SetSize needs two numbers") end,
+            SetSize = function(self, w, h)
+                assert(type(w) == "number" and type(h) == "number", "SetSize needs two numbers")
+                if shown() then ink.size = { w, h } end
+            end,
             SetOpacity = function(_, a) assert(type(a) == "number", "SetOpacity needs a number") end,
             SetScale = function(_, v) assert(type(v) == "table" and type(v.X) == "number", "SetScale needs a Vector2") if kind == "image" then ink.scale = v.X end end,
         }, "ink" .. kind)
@@ -1089,6 +1097,13 @@ if not BARE then
     for _, e in ipairs(M("modules/entities").list) do
         check(type(e.record) == "string" and e.record:find("%.") ~= nil, "a picked-up spawn keeps its record ID (" .. tostring(e.record) .. ")")
         check(type(e.label) == "string" and e.label:sub(1, 5) == "Item ", "a picked-up spawn shows the game's name for it (" .. tostring(e.label) .. ")")
+    end
+    do
+        local CoreM = M("modules/core")
+        check(CoreM.DisplayName({ GetDisplayName = function() return "Judy" end }) == "Judy", "display name: a plain name is kept")
+        check(CoreM.DisplayName({ GetDisplayName = function() return "" end }) == nil, "display name: empty gives nil")
+        check(CoreM.DisplayName({ GetDisplayName = function() error("gone") end }) == nil, "display name: a failing entity gives nil")
+        check(CoreM.DisplayName({ GetDisplayName = function() return "LocKey#47008" end }) ~= "LocKey#47008", "display name: a bare text reference is never shown")
     end
 end
 visitAll(false)
@@ -2178,7 +2193,7 @@ if not CHAOS then
         check(type(vw.data) == "table" and vw.data.sid == "Items.w1" and type(vw.data.rows) == "table", "armory: details are read after picking")
         if not BARE and not NARROW then
             check(vw.data.icon ~= nil, "armory: the item has a picture")
-            check(ink.created == made + 1 and ink.visible == true and ink.part ~= nil, "picture: shown beside the menu while its page is open")
+            check(ink.created == made + 2 and ink.visible == true and ink.part ~= nil, "picture: shown beside the menu while its page is open")
             check(type(ink.scale) == "number" and ink.scale > 0 and ink.margin and ink.margin[1] > 1250 and ink.margin[1] < 1920, "picture: fitted and placed to the right of the window, in screen pixels")
             cfg.settings.lastPage = "player"
             for i = 1, 3 do frame(0.2) end
@@ -2187,7 +2202,18 @@ if not CHAOS then
             check(ink.visible == false, "picture: hidden when no page asks for it")
             cfg.settings.lastPage = "armory"
             for i = 1, 3 do frame(0.02) end
-            check(ink.visible == true and ink.created == made + 1, "picture: shown again with the same widget")
+            check(ink.visible == true and ink.created == made + 2, "picture: shown again with the same widgets")
+            -- The game reports the size late: the box is filled first, then corrected to the real shape.
+            check(ink.size and math.abs(ink.size[1] / ink.size[2] - 2) < 0.01, "picture: keeps its shape when the size is known (" .. tostring(ink.size and ink.size[1] / ink.size[2]) .. ")")
+            ink.natural = { X = 0, Y = 0 }
+            PIC.Unload()
+            for i = 1, 80 do frame(0.02) end
+            check(ink.visible == true, "picture: shown while its size is unknown")
+            local filled = ink.size and (ink.size[1] / ink.size[2]) or 0
+            ink.natural = { X = 300, Y = 300 }
+            for i = 1, 5 do frame(0.02) end
+            check(ink.size and math.abs(ink.size[1] / ink.size[2] - 1) < 0.01 and math.abs(filled - 1) > 0.2, "picture: corrected once the game reports the size (was " .. tostring(filled) .. ")")
+            ink.natural = { X = 512, Y = 256 }
             cfg.settings.pictures = false
             for i = 1, 2 do frame(0.02) end
             local t1 = os.clock() while os.clock() - t1 < 0.35 do end

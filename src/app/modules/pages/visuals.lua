@@ -73,10 +73,7 @@ local function NameOf(npc, key)
     local name = names[key]
     if name then return name end
     name = "NPC"
-    pcall(function()
-        local n = npc:GetDisplayName()
-        if type(n) == "string" and n ~= "" then name = n end
-    end)
+    name = Core.DisplayName(npc) or name
     if nameCount > 400 then names, nameCount = {}, 0 end
     names[key], nameCount = name, nameCount + 1
     return name
@@ -766,10 +763,7 @@ local function GatherWorld()
             if type(dist) ~= "number" or dist > v.worldRange then return end
             local thing = { id = id, kind = kind, x = p.x, y = p.y, z = p.z, dist = dist, quest = Is(ent, "IsQuest") }
             if kind == "vehicle" then
-                pcall(function()
-                    local n = ent:GetDisplayName()
-                    if type(n) == "string" and n ~= "" then thing.name = n end
-                end)
+                thing.name = Core.DisplayName(ent) or thing.name
             end
             found[#found + 1] = thing
         end)
@@ -829,10 +823,7 @@ local function ReadLooked(player)
     local ent = E.LookedAt()
     if not ent then return end
     local info = { name = "?", npc = E.IsNPC(ent), hostile = false }
-    pcall(function()
-        local n = ent:GetDisplayName()
-        if type(n) == "string" and n ~= "" then info.name = n end
-    end)
+    info.name = Core.DisplayName(ent) or info.name
     if info.name == "?" then
         pcall(function() info.name = (tostring(ent:GetRecordID().value or "?"):gsub("^[%w_]+%.", "")) end)
     end

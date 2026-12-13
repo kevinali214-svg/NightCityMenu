@@ -94,10 +94,7 @@ function Scenes.SetActor(slot, ent)
     if Scenes.playing or Scenes.pending then Scenes.Stop(true) end
     Scenes.actor[slot] = id
     local name = "NPC"
-    pcall(function()
-        local shown = tostring(ent:GetDisplayName())
-        if shown ~= "" then name = shown end
-    end)
+    name = Core.DisplayName(ent) or name
     Scenes.name[slot] = name
     Say(string.format("Actor %s: %s", slot == 1 and "A" or "B", name))
     return true
