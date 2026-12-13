@@ -69,6 +69,8 @@ end
 hotkey("quicksave", "Quick save", Player.QuickSave)
 hotkey("clearfx", "Clear negative effects on me", Player.ClearNegative)
 hotkey("explodeveh", "Blow up the vehicle I am looking at", Vehicles.ExplodeTarget)
+hotkey("tpnext", "Teleport to the next saved location", function() Core.Defer("teleport", function() Teleport.Cycle(1) end) end)
+hotkey("tpprev", "Teleport to the previous saved location", function() Core.Defer("teleport", function() Teleport.Cycle(-1) end) end)
 hotkey("tppin", "Teleport to the map pin", function() Core.Defer("teleport to pin", Teleport.ToPin) end)
 hotkey("tplook", "Teleport to where I am looking", function() Core.Defer("teleport to look", Teleport.ToLook) end)
 hotkey("squadfollow", "Squad: follow me", function() Spawner.SquadDo("Following", Entities.FollowPlayer) end)

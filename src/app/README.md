@@ -27,13 +27,14 @@ that folder.
   dropped items, vehicles), target info, threat counter, compass, location markers
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
   quest facts
-- **Inventory**: give any item in the game: search, categories, favourites, recently given, give by TweakDB ID
+- **Inventory**: give any item in the game: search, categories, favourites, recently given, kits (a set of items in one click),
+  give by TweakDB ID
 - **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
   (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
 - **Vehicles**: repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
-- **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, autosave timer, chaos actions
-- **Teleport**: map pin, where you look, saved locations (shareable as text), back-history, blink, coordinates
+- **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, chaos actions
+- **Teleport**: map pin, where you look, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game
@@ -41,7 +42,8 @@ that folder.
 
 ## Hotkeys
 Every toggle and most quick actions can be bound in the CET overlay -> Bindings, under Night City Menu.
-The PANIC hotkey switches every feature off at once.
+The PANIC hotkey switches every feature off at once. Restore brings those toggles back.
+Zoom, noclip, slow motion, stop time and the aimbot can also be bound as keys to hold (listed as "Hold: ...").
 
 ## Good to know
 - Right-click a toggle's name to pin it to Favourites on the Home page.

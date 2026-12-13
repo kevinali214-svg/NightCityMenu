@@ -439,7 +439,9 @@ StatusEffectSystem = obj({ ObjectHasStatusEffectWithTag = function() return fals
 local events, hotkeys, observers = {}, {}, {}
 function registerForEvent(name, fn) events[name] = fn end
 function registerHotkey(id, label, fn) hotkeys[id] = { label = label, fn = fn } end
-function registerInput(id, label, fn) hotkeys[id] = { label = label, fn = function() fn(true) end } end
+local inputs = {}
+-- A held key: pressing it in a test is key down followed by key up.
+function registerInput(id, label, fn) inputs[id] = fn; hotkeys[id] = { label = label, fn = function() fn(true); fn(false) end } end
 function Observe(c, m, fn) table.insert(observers, { c, m, fn }) end
 ObserveBefore, ObserveAfter, Override = Observe, Observe, Observe
 function GetDisplayResolution() if NARROW then return 1280, 720 end return 1920, 1080 end
@@ -1630,6 +1632,72 @@ if not CHAOS then
             for _, id in ipairs({ "aimbot", "esp", "radar", "worldesp" }) do F.Set(id, false, true) end
             cfg.values.espSight, cfg.values.aimMode, cfg.values.aimPriority = false, 1, 1
         end
+    end
+
+    -- Hold keys: on while the key is down, and a toggle that was already on is left alone
+    do
+        check(type(inputs.ncm_hold_zoom) == "function" and type(inputs.ncm_hold_slowmo) == "function", "hold keys are registered for the toggles worth holding")
+        inputs.ncm_hold_zoom(true)
+        check(F.byId.zoom.enabled, "hold: the toggle is on while the key is down")
+        inputs.ncm_hold_zoom(true)
+        inputs.ncm_hold_zoom(false)
+        check(not F.byId.zoom.enabled, "hold: it goes off when the key is let go")
+        F.Set("zoom", true, true)
+        inputs.ncm_hold_zoom(true); inputs.ncm_hold_zoom(false)
+        check(F.byId.zoom.enabled, "hold: a toggle that was already on stays on")
+        F.Set("zoom", false, true)
+    end
+
+    -- Random weather never picks the weather that is already there
+    do
+        local WD4 = M("modules/pages/world")
+        local n = #WD4.weathers
+        local ok = true
+        for current = 1, n do
+            for step = 0, 20 do
+                local pick = WD4.PickWeather(current, step / 20.0001)
+                if pick == current or pick < 1 or pick > n then ok = false end
+            end
+        end
+        check(ok, "random weather: always a different, valid weather")
+        local was = cfg.values.weather
+        F.Set("randomweather", true, true)
+        for i = 1, 25 do frame(0.1) end
+        check(cfg.values.weather ~= was, "random weather: the first change comes straight away")
+        F.Set("randomweather", false, true)
+        cfg.values.weather = was
+    end
+
+    -- Kits are made from the recent items; touring and sorting the saved locations
+    do
+        local INV3, TP2 = M("modules/pages/inventory"), M("modules/pages/teleport")
+        local savedRecent, savedKits = cfg.recentItems, cfg.kits
+        cfg.recentItems, cfg.kits = {}, {}
+        check(not INV3.SaveKit("empty"), "kits: a kit needs items")
+        INV3.Remember("Items.a", "A", 2); INV3.Remember("Items.b", "B", 1)
+        check(not INV3.SaveKit("  "), "kits: a kit needs a name")
+        check(INV3.SaveKit("starter") and #cfg.kits == 1 and #cfg.kits[1].items == 2, "kits: the recent items are saved as a kit")
+        INV3.Remember("Items.c", "C", 1)
+        check(INV3.SaveKit("starter") and #cfg.kits == 1 and #cfg.kits[1].items == 3, "kits: saving under the same name replaces")
+        check(INV3.GiveKit(1) == 3 and INV3.GiveKit(9) == false, "kits: every item of a kit is given; an empty slot is refused")
+        INV3.DeleteKit(1)
+        check(#cfg.kits == 0, "kits: a kit is deleted")
+        cfg.recentItems, cfg.kits = savedRecent, savedKits
+
+        local savedLocs = cfg.locations
+        cfg.locations = { { name = "b", x = 100, y = 0, z = 0, yaw = 0 }, { name = "A", x = 10, y = 0, z = 0, yaw = 0 }, { name = "c", x = 50, y = 0, z = 0, yaw = 0 } }
+        local byName, near = TP2.Order(2), TP2.Order(3, { x = 0, y = 0 })
+        check(byName[1] == 2 and byName[2] == 1 and byName[3] == 3, "locations: sorting by name ignores capitals")
+        check(near[1] == 2 and near[2] == 3 and near[3] == 1, "locations: nearest first")
+        check(TP2.Order(1)[1] == 1 and #cfg.locations == 3 and cfg.locations[1].name == "b", "locations: sorting never changes your own order")
+        TP2.tour.index = 0
+        TP2.Cycle(1); check(TP2.tour.index == 1, "tour: next goes to the first location")
+        TP2.Cycle(-1); check(TP2.tour.index == 3, "tour: previous wraps round to the last")
+        TP2.Cycle(1); check(TP2.tour.index == 1, "tour: next wraps round to the first")
+        cfg.locations = {}
+        check(TP2.Cycle(1) == false, "tour: no saved locations is refused")
+        cfg.locations = savedLocs
+        frame(0.05)
     end
 
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted

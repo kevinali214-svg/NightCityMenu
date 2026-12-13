@@ -389,6 +389,7 @@ end
 
 local aimbot = Features.Define({
     id = "aimbot", page = "visuals", group = "Aimbot",
+    hold = true,            -- also bindable as a key to hold
     name = "Aimbot",
     desc = "Turns your view onto the nearest enemy inside the circle around your crosshair. On foot only.",
     enable = function() aim.frame, aim.failures = 0, 0; ResetMeter(perf.aim); ResetMeter(perf.track) end,

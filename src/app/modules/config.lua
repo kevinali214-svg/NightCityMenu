@@ -16,6 +16,7 @@ local function Defaults()
             compactRows = true,     -- toggles on one line; descriptions as tooltips
             fontScale = 1.0,
             toasts = true,
+            toastSeconds = 3.5,    -- how long a toast stays
             hudWarnings = false,    -- also show the game's own on-screen warning text
             hud = true,             -- show active-features HUD when the overlay is closed
             hudInfo = false,        -- position, heading, clock and vehicle speed on the HUD
@@ -92,6 +93,7 @@ local function Defaults()
             radarLoot = true,       -- radar: also show what World ESP has found
             lastStandAt = 25,       -- last stand: below this % of health
             lastStandScale = 0.3,   -- last stand: world speed
+            weatherMinutes = 10,    -- random weather: minutes between changes
             compassPin = true,      -- compass: show the map pin
             compassLocations = false,   -- compass: show saved locations within the marker range
             markerRange = 500,      -- location markers: metres
@@ -118,6 +120,7 @@ local function Defaults()
         weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
         pinned = {},                -- [featureId] = true: toggles shown in Favourites on the Player page
         recentItems = {},           -- { id, name, qty }, newest first
+        kits = {},                  -- item kits: { name, items = { { id, name, qty } } }
         profiles = {},              -- { name, features = { id = true }, values = { key = number|boolean } }
     }
 end
@@ -136,7 +139,7 @@ end
 
 -- Allowed ranges for values that would misbehave outside them (a hand-edited config.json).
 local RANGES = {
-    settings = { theme = { 1, 99 }, opacity = { 0.3, 1 }, fontScale = { 0.8, 1.5 }, hudCorner = { 0, 3 } },
+    settings = { theme = { 1, 99 }, opacity = { 0.3, 1 }, fontScale = { 0.8, 1.5 }, hudCorner = { 0, 3 }, toastSeconds = { 1.5, 12 } },
     values = {
         damageMultiplier = { 1, 1000 }, timeScale = { 0.01, 1 }, jumpMultiplier = { 1, 50 }, speedMultiplier = { 1, 50 },
         flySpeed = { 1, 500 }, fireRate = { 1, 100 }, extraProjectiles = { 1, 100 }, magMultiplier = { 1, 100 },
@@ -146,7 +149,7 @@ local RANGES = {
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
         regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
-        markerRange = { 50, 5000 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
+        markerRange = { 50, 5000 }, weatherMinutes = { 1, 60 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
@@ -155,7 +158,7 @@ local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount =
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)
-    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems" }) do
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems", "kits" }) do
         if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
     for _, section in ipairs({ "settings", "values" }) do

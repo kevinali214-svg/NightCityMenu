@@ -119,6 +119,44 @@ function Teleport.ToLook()
     end)
 end
 
+-- Touring the saved locations ------------------------------------------------------------------------------
+
+local tour = { index = 0 }
+
+---Teleports to the next (step 1) or previous (step -1) saved location, going round at the ends.
+function Teleport.Cycle(step)
+    local locs = Config.data.locations
+    if #locs == 0 then Core.Notify("No saved locations yet.", "info") return false end
+    tour.index = (tour.index - 1 + step) % #locs + 1
+    local loc = locs[tour.index]
+    return Teleport.To(loc, string.format("%s (%d/%d)", tostring(loc.name), tour.index, #locs))
+end
+Teleport.tour = tour
+
+Teleport.SORTS = { "My order", "By name", "Nearest first" }
+
+---The saved locations' indexes in the order they are shown.
+function Teleport.Order(sort, pos)
+    local locs = Config.data.locations
+    local order = {}
+    for i = 1, #locs do order[i] = i end
+    if sort == 2 then
+        table.sort(order, function(a, b)
+            local na, nb = string.lower(tostring(locs[a].name)), string.lower(tostring(locs[b].name))
+            if na == nb then return a < b end
+            return na < nb
+        end)
+    elseif sort == 3 and pos then
+        local function d(i) return (locs[i].x - pos.x) ^ 2 + (locs[i].y - pos.y) ^ 2 end
+        table.sort(order, function(a, b)
+            local da, db = d(a), d(b)
+            if da == db then return a < b end
+            return da < db
+        end)
+    end
+    return order
+end
+
 ---The last map pin the menu saw, or nil: { x, y, z }.
 function Teleport.Pin() return travel.pin end
 
@@ -322,11 +360,17 @@ local function DrawSaved(now)
     ImGui.SetNextItemWidth(240)
     local filterText = ImGui.InputTextWithHint("##locfilter", "Filter...", ui.filter, 64)
     if type(filterText) == "string" then ui.filter = filterText end
+    ImGui.SameLine()
+    ImGui.SetNextItemWidth(150)
+    local sortIndex, sorted = ImGui.Combo("##locsort", (ui.sort or 1) - 1, Teleport.SORTS, #Teleport.SORTS)
+    if sorted and type(sortIndex) == "number" then ui.sort = sortIndex + 1; ui.renaming = nil end
+    local manual = (ui.sort or 1) == 1
 
     ImGui.BeginChild("##locs", 0, 260, true)
     local filter = string.lower(ui.filter)
     local removeIndex, moveFrom, moveTo = nil, nil, nil
-    for i, loc in ipairs(locs) do
+    for _, i in ipairs(Teleport.Order(ui.sort or 1, Core.cache.pos)) do
+        local loc = locs[i]
         if filter == "" or string.lower(loc.name):find(filter, 1, true) then
             ImGui.PushID(i)
             if W.Primary("Go", 44) then local to = loc; Core.Defer("teleport", function() Teleport.To(to, to.name) end) end
@@ -353,10 +397,12 @@ local function DrawSaved(now)
                 ImGui.SameLine()
                 if ImGui.SmallButton("Rename") then ui.renaming = i; ui.renameText = loc.name end
             end
-            ImGui.SameLine()
-            if ImGui.SmallButton("^") and i > 1 then moveFrom, moveTo = i, i - 1 end
-            ImGui.SameLine()
-            if ImGui.SmallButton("v") and i < #locs then moveFrom, moveTo = i, i + 1 end
+            if manual then      -- moving rows only means something in your own order
+                ImGui.SameLine()
+                if ImGui.SmallButton("^") and i > 1 then moveFrom, moveTo = i, i - 1 end
+                ImGui.SameLine()
+                if ImGui.SmallButton("v") and i < #locs then moveFrom, moveTo = i, i + 1 end
+            end
             ImGui.SameLine()
             -- Keyed by the location as well as the row, so a half-confirmed Delete never lands on another one.
             if W.Confirm("del" .. i .. tostring(loc.name), "Delete", now) then removeIndex = i end

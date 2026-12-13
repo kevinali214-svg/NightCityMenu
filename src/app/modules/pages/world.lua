@@ -90,6 +90,7 @@ end
 
 local slowmo = Features.Define({
     id = "slowmo", page = "world", group = "Time",
+    hold = true,            -- also bindable as a key to hold
     name = "Slow motion",
     desc = "Slows down the whole world (bullet-time). Use the slider to set the speed.",
     enable = function()
@@ -188,6 +189,7 @@ end
 local STOP = "NightCityMenuStop"
 Features.Define({
     id = "stoptime", page = "world", group = "Time",
+    hold = true,            -- also bindable as a key to hold
     name = "Stop time",
     desc = "Everyone and everything freezes in place while you keep moving. Bullets hang in the air until time runs again.",
     enable = function()
@@ -281,6 +283,42 @@ autosaveFeature.draw = function()
         W.Dim(string.format("Next save in %d:%02d", math.floor(left / 60), math.floor(left % 60)))
     end
     W.Help("Uses the game's quick save slot. When the game does not allow saving (combat, cutscenes) it waits and tries again every 30 seconds.")
+end
+
+local randomWeather = { nextAt = nil }
+World.randomWeather = randomWeather
+
+---A weather other than the current one.
+function World.PickWeather(current, roll)
+    local n = #World.weathers
+    if n < 2 then return 1 end
+    local pick = 1 + math.floor((roll or math.random()) * (n - 1)) % (n - 1)
+    if type(current) == "number" and pick >= current then pick = pick + 1 end
+    return pick
+end
+
+local randomWeatherFeature = Features.Define({
+    id = "randomweather", page = "world", group = "Weather",
+    name = "Random weather",
+    desc = "Changes to a different weather every few minutes.",
+    enable = function() randomWeather.nextAt = Core.time end,       -- the first change comes straight away
+    session = function() randomWeather.nextAt = Core.time + Config.data.values.weatherMinutes * 60 end,
+    tick = 1,
+    update = function()
+        if Core.cache.paused then return end
+        local every = Config.data.values.weatherMinutes * 60
+        randomWeather.nextAt = math.min(randomWeather.nextAt or Core.time, Core.time + every)
+        if Core.time < randomWeather.nextAt then return end
+        randomWeather.nextAt = Core.time + every
+        World.natural = false
+        World.SetWeather(World.PickWeather(Config.data.values.weather))
+    end,
+})
+randomWeatherFeature.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt("Every##randomweather", values.weatherMinutes, 1, 60, "%d min")
+    if used and type(v) == "number" then values.weatherMinutes = v; Config.Touch() end
 end
 
 -- Chaos ----------------------------------------------------------------------------------------------

@@ -338,6 +338,110 @@ local function DrawBrowser()
     end
 end
 
+-- Kits: a named set of items, given in one go ---------------------------------------------------------------
+
+Inventory.MAX_KITS = 10
+local kitName = ""
+
+local function Kits()
+    if type(Config.data.kits) ~= "table" then Config.data.kits = {} end
+    return Config.data.kits
+end
+
+---Saves the "Recently given" list as a kit under `name`; a kit with that name is replaced.
+function Inventory.SaveKit(name)
+    name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then Core.Notify("Give the kit a name first.", "warn") return false end
+    local items = {}
+    for _, r in ipairs(type(Config.data.recentItems) == "table" and Config.data.recentItems or {}) do
+        if type(r) == "table" and type(r.id) == "string" then
+            items[#items + 1] = { id = r.id, name = r.name, qty = math.max(1, math.floor(tonumber(r.qty) or 1)) }
+        end
+    end
+    if #items == 0 then Core.Notify("Give yourself the items first: a kit is made from the Recently given list.", "warn") return false end
+    local kits = Kits()
+    for i, k in ipairs(kits) do
+        if type(k) == "table" and k.name == name then
+            kits[i] = { name = name, items = items }
+            Config.Touch()
+            Core.Notify(string.format("Kit updated: %s (%d items)", name, #items))
+            return true
+        end
+    end
+    if #kits >= Inventory.MAX_KITS then Core.Notify("Kit list is full (" .. Inventory.MAX_KITS .. "). Delete one first.", "warn") return false end
+    kits[#kits + 1] = { name = name, items = items }
+    Config.Touch()
+    Core.Notify(string.format("Kit saved: %s (%d items)", name, #items))
+    return true
+end
+
+---Gives every item of a kit.
+---@return integer|false given
+function Inventory.GiveKit(index)
+    local kit = Kits()[index]
+    if type(kit) ~= "table" or type(kit.items) ~= "table" then return false end
+    local player = Core.Player()
+    if not player then Core.Notify("Load a save first.", "warn") return false end
+    local ts = Game.GetTransactionSystem()
+    local given = 0
+    for _, item in ipairs(kit.items) do
+        if type(item) == "table" and type(item.id) == "string" then
+            local qty = math.max(1, math.floor(tonumber(item.qty) or 1))
+            if pcall(function() ts:GiveItem(player, ItemID.FromTDBID(TweakDBID.new(item.id)), qty) end) then given = given + 1 end
+        end
+    end
+    Core.Notify(string.format("Kit %s: %d of %d items added.", tostring(kit.name), given, #kit.items), given > 0 and "ok" or "warn")
+    return given
+end
+
+function Inventory.DeleteKit(index)
+    local kits = Kits()
+    if kits[index] then
+        local name = type(kits[index]) == "table" and kits[index].name or "?"
+        table.remove(kits, index)
+        Config.Touch()
+        Core.Notify("Kit deleted: " .. tostring(name), "info")
+    end
+end
+
+local function DrawKits()
+    local kits = Kits()
+    local recent = type(Config.data.recentItems) == "table" and #Config.data.recentItems or 0
+    if #kits == 0 and recent == 0 then return end
+    W.Section("Kits", "a set of items in one click")
+    ImGui.SetNextItemWidth(220)
+    local text, changed = ImGui.InputTextWithHint("##kitname", "Name, e.g. Netrunner start", kitName, 40)
+    if changed and type(text) == "string" then kitName = text end
+    ImGui.SameLine()
+    W.BeginDisabled(recent == 0)
+    if W.Primary(string.format("Save recent as kit (%d)##kit", recent)) then
+        local name = kitName
+        Core.Defer("save kit", function() if Inventory.SaveKit(name) then kitName = "" end end)
+    end
+    W.EndDisabled()
+    for i, k in ipairs(kits) do
+        if type(k) == "table" then
+            ImGui.PushID("kit" .. i)
+            if W.Button("Give all") then Core.Defer("give kit", function() Inventory.GiveKit(i) end) end
+            ImGui.SameLine()
+            if W.Confirm("delkit" .. i .. tostring(k.name), "Delete", Core.time, 80) then Core.Defer("delete kit", function() Inventory.DeleteKit(i) end) end
+            ImGui.SameLine()
+            ImGui.AlignTextToFramePadding()
+            ImGui.Text(tostring(k.name))
+            ImGui.SameLine()
+            local n = type(k.items) == "table" and #k.items or 0
+            W.Dim(string.format("· %d item%s", n, n == 1 and "" or "s"))
+            if n > 0 then
+                local names = {}
+                for j = 1, math.min(n, 12) do names[j] = string.format("%s x%s", tostring(k.items[j].name), tostring(k.items[j].qty)) end
+                W.Tooltip(table.concat(names, "\n"))
+            end
+            ImGui.PopID()
+        end
+    end
+    W.Help("A kit is made from the Recently given list: give yourself the items you want, name the kit and save it.")
+end
+
 local function DrawRecent()
     local recent = Config.data.recentItems
     if type(recent) ~= "table" or #recent == 0 then return end
@@ -359,6 +463,7 @@ end
 
 function Inventory.Draw()
     DrawRecent()
+    DrawKits()
     DrawQuick()
     DrawCustomId()
     DrawBrowser()

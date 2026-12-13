@@ -222,6 +222,7 @@ fovFeature = Features.Define({
 
 zoomFeature = Features.Define({
     id = "zoom", page = "player", group = "Camera",
+    hold = true,            -- also bindable as a key to hold
     name = "Zoom",
     desc = "Zooms your view in like binoculars. Bind it to a key to flick it on and off.",
     enable = ApplyFov, disable = ApplyFov,
@@ -342,6 +343,7 @@ end
 
 local noclip = Features.Define({
     id = "noclip", page = "player", group = "Movement",
+    hold = true,            -- also bindable as a key to hold
     name = "Noclip (fly)",
     desc = "Fly through anything: move keys fly where the camera looks, Jump rises, Crouch sinks. "
         .. "You cannot be killed while flying, or for a few seconds after you switch it off.",

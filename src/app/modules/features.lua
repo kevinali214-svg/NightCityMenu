@@ -100,6 +100,22 @@ function Features.CountActive(page)
     return n
 end
 
+---A held key: switches the toggle on while it is down. One that was already on is left alone, and
+---stays on when the key is let go.
+function Features.Hold(f, down)
+    if type(f) == "string" then f = Features.byId[f] end
+    if not f then return end
+    if down then
+        if not f.enabled then
+            Features.Set(f, true, true)
+            f.heldOn = f.enabled
+        end
+    elseif f.heldOn then
+        f.heldOn = false
+        if f.enabled then Features.Set(f, false, true) end
+    end
+end
+
 ---Switches everything off and remembers what was on, so Restore can bring it back.
 function Features.DisableAll()
     local were = {}
@@ -199,6 +215,12 @@ function Features.RegisterHotkeys()
         if f.hotkey ~= false then
             registerHotkey("ncm_toggle_" .. f.id, "Toggle: " .. f.name, function()
                 Core.TryQuiet("hotkey " .. f.id, Features.Toggle, f)
+            end)
+        end
+        -- Some toggles are also worth holding: on while the key is down, off when it is let go.
+        if f.hold and registerInput then
+            registerInput("ncm_hold_" .. f.id, "Hold: " .. f.name, function(down)
+                Core.TryQuiet("hold " .. f.id, Features.Hold, f, down == true)
             end)
         end
     end

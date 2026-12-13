@@ -213,6 +213,11 @@ local function DrawSettings()
 
     W.Section("Notifications & HUD")
     check("Toasts", "toasts", "Small pop-ups in the corner when something happens.")
+    if s.toasts then
+        ImGui.SetNextItemWidth(200)
+        local secs, held = ImGui.SliderFloat("Toast time", s.toastSeconds or 3.5, 1.5, 12, "%.1f s")
+        if held and type(secs) == "number" then s.toastSeconds = secs; Config.Touch() end
+    end
     check("Game HUD messages", "hudWarnings", "Also show messages with the game's own on-screen warning text.")
     check("Active-features HUD", "hud", "Lists active toggles on screen while the CET overlay is closed.")
     check("Info readout", "hudInfo", "Adds the clock, the direction you face, your coordinates and your vehicle's speed to the HUD.")
@@ -710,9 +715,9 @@ function UI.DrawHud()
     Theme.Pop()
 end
 
-local TOAST_LIFE = 3.5
 function UI.DrawToasts()
     local toasts = Core.toasts
+    local TOAST_LIFE = Config.data.settings.toastSeconds or 3.5
     for i = #toasts, 1, -1 do
         if Core.time - toasts[i].born > TOAST_LIFE then table.remove(toasts, i) end
     end
