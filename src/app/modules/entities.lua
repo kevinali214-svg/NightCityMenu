@@ -725,15 +725,21 @@ function E.OnSession()
         pcall(function()
             for _, id in ipairs(sys:GetTaggedIDs(tag)) do
                 local label = "restored " .. kind
+                local record = label
                 local ent = E.Resolve(id)
                 if ent then
                     pcall(function()
                         local name = ent:GetRecordID().value
-                        if name and name ~= "" then label = tostring(name) end
+                        if name and name ~= "" then label, record = tostring(name), tostring(name) end
+                    end)
+                    -- The name the game shows for it, when the record has one ("Judy" for Character.Judy).
+                    pcall(function()
+                        local shown = Game.GetLocalizedTextByKey(TweakDB:GetRecord(record):DisplayName())
+                        if type(shown) == "string" and shown ~= "" then label = shown end
                     end)
                 end
                 local key = E.Key(id)
-                table.insert(E.list, { id = id, key = key, kind = kind, record = label, label = label,
+                table.insert(E.list, { id = id, key = key, kind = kind, record = record, label = label,
                     state = ent and "live" or "away", born = Core.time, opts = squad[key] and { mode = "companion" } or {} })
             end
         end)

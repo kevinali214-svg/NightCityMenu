@@ -1086,6 +1086,10 @@ check(M("modules/features").byId.slowmo.enabled, "slowmo restored in new build")
 if not BARE then
     check(#M("modules/entities").list == adopt, "new build picked the spawned entities up again (" .. #M("modules/entities").list .. " of " .. adopt .. ")")
     check(worldCount() == adopt, "hot reload neither lost nor duplicated entities")
+    for _, e in ipairs(M("modules/entities").list) do
+        check(type(e.record) == "string" and e.record:find("%.") ~= nil, "a picked-up spawn keeps its record ID (" .. tostring(e.record) .. ")")
+        check(type(e.label) == "string" and e.label:sub(1, 5) == "Item ", "a picked-up spawn shows the game's name for it (" .. tostring(e.label) .. ")")
+    end
 end
 visitAll(false)
 
