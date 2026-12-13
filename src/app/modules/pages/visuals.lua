@@ -840,6 +840,7 @@ local function ReadLooked(player)
         end)
     end
     looked.info = info
+    looked.at = Core.time
 end
 
 local targetInfo = Features.Define({
@@ -1042,8 +1043,10 @@ local hits = {
 Visuals.hits = hits
 local hitMarker, damageNumbers, combatStats
 
+local killFeed
 local function WantsHits()
     return (hitMarker and hitMarker.enabled) or (damageNumbers and damageNumbers.enabled) or (combatStats and combatStats.enabled)
+        or (killFeed and killFeed.enabled)
 end
 
 ---Notes one hit. `id`/`key` may be nil for something that is not an entity.
@@ -1077,6 +1080,22 @@ function Visuals.Dps()
     return sum / 5
 end
 
+-- Kill feed: who went down, and how many in a row.
+local STREAKS = { [2] = "Double kill", [3] = "Triple kill", [5] = "Killing spree", [10] = "Rampage" }
+local STREAK_GAP = 4        -- seconds between kills that still count as one streak
+hits.feed, hits.streak, hits.lastKill = {}, 0, -math.huge
+
+---Adds a kill to the feed and keeps the streak count.
+function Visuals.NoteKill(name)
+    hits.streak = (Core.time - hits.lastKill <= STREAK_GAP) and hits.streak + 1 or 1
+    hits.lastKill = Core.time
+    local feed = hits.feed
+    feed[#feed + 1] = { text = "Killed " .. tostring(name or "NPC"), at = Core.time }
+    local title = STREAKS[hits.streak]
+    if title then feed[#feed + 1] = { text = string.format("%s  (%d)", title, hits.streak), at = Core.time, streak = true } end
+    while #feed > 6 do table.remove(feed, 1) end
+end
+
 local function ProcessHits()
     if hits.stamp == Core.time then return end        -- three toggles share this; once per update is enough
     hits.stamp = Core.time
@@ -1106,6 +1125,7 @@ local function ProcessHits()
             hits.counted[key], hits.countedN = true, hits.countedN + 1
             s.kills = s.kills + 1
             hits.killAt = Core.time
+            Visuals.NoteKill(NameOf(ent, key))
             hits.watch[key] = nil
         elseif not ent or Core.time > w.till then
             hits.watch[key] = nil
@@ -1136,6 +1156,12 @@ combatStats = HitFeature({
     id = "combatstats", group = "Hits", needs = "Combat statistics",
     name = "Combat statistics",
     desc = "Counts your hits, damage and kills, and shows your damage per second at the bottom of the screen.",
+})
+
+killFeed = HitFeature({
+    id = "killfeed", group = "Hits", needs = "The kill feed",
+    name = "Kill feed",
+    desc = "Lists who you killed at the side of the screen, and calls out kills in quick succession.",
 })
 
 require("modules/pages/player").AddHitListener(function(hitEvent, target)
@@ -1179,6 +1205,20 @@ local function DrawHits(dl)
             if sx and age >= 0 and age <= 1 then
                 local alpha = age < 0.6 and 1 or (1 - (age - 0.6) / 0.4)
                 Text(dl, sx + n.drift, sy - age * 46, Theme.U32(YELLOW, alpha), Theme.U32(BLACK, alpha * 0.8), n.text)
+            end
+        end
+    end
+    if killFeed.enabled and ImGui.ImDrawListAddText then
+        local row = 0
+        for _, k in ipairs(hits.feed) do
+            local age = Core.time - k.at
+            if age >= 0 and age < 6 then
+                local alpha = age < 5 and 1 or (6 - age)
+                local tw = 0
+                pcall(function() tw = ImGui.CalcTextSize(k.text) end)
+                if type(tw) ~= "number" then tw = 0 end
+                Text(dl, cam.sw - 40 - tw, cam.sh * 0.32 + row * 20, Theme.U32(k.streak and YELLOW or WHITE, alpha), Theme.U32(BLACK, 0.8 * alpha), k.text)
+                row = row + 1
             end
         end
     end
@@ -1270,6 +1310,60 @@ local breakReminder = Features.Define({
         Core.Notify("You have been playing for " .. Visuals.Duration(Core.time - breaks.since) .. ". Time for a break?", "info")
     end,
 })
+-- Vitals: your own health, stamina and RAM as bars ------------------------------------------------------------
+
+local vitals = { pools = {} }
+Visuals.vitals = vitals
+local VITALS = { { "Health", "HP", RED }, { "Stamina", "STA", YELLOW }, { "Memory", "RAM", BLUE } }
+
+local vitalsFeature = Features.Define({
+    id = "vitals", page = "visuals", group = "Vitals",
+    name = "Vitals",
+    desc = "Shows your health, stamina and RAM as bars at the side of the screen, and warns you when health is low.",
+    enable = function() NeedsDrawing("vitals", "Vitals") end,
+    disable = function() vitals.pools = {} end,
+    session = function() vitals.pools = {} end,
+    tick = 0.1,
+    update = function(player)
+        local sps, id = Game.GetStatPoolsSystem(), player:GetEntityID()
+        for _, def in ipairs(VITALS) do
+            local value = nil
+            pcall(function()
+                local pool = gamedataStatPoolType[def[1]]
+                if pool ~= nil then value = sps:GetStatPoolValue(id, pool, true) end
+            end)
+            vitals.pools[def[1]] = (type(value) == "number" and value == value) and Core.Clamp(value, 0, 100) or nil
+        end
+    end,
+})
+
+local function DrawVitals(dl, v)
+    local shadow = Theme.U32(BLACK, 0.8)
+    local x, y, w = 28, cam.sh * 0.46, 150
+    local row = 0
+    for _, def in ipairs(VITALS) do
+        local pct = vitals.pools[def[1]]
+        if pct then
+            local top = y + row * 22
+            W.RectFilled(dl, x - 1, top - 1, x + w + 1, top + 9, shadow)
+            W.RectFilled(dl, x, top, x + w * pct / 100, top + 8, Theme.U32(def[3]))
+            if ImGui.ImDrawListAddText then
+                Text(dl, x + w + 8, top - 5, Theme.U32(WHITE, 0.9), shadow, string.format("%s %.0f%%", def[2], pct))
+            end
+            row = row + 1
+        end
+    end
+    -- Low health: the edges of the screen pulse red.
+    local hp = vitals.pools.Health
+    if v.vitalsWarn and hp and hp > 0 and hp < v.vitalsWarnAt then
+        local pulse = 0.25 + 0.2 * math.sin(Core.time * 6)
+        local col = Theme.U32(RED, pulse)
+        local t = math.max(6, cam.sh * 0.012)
+        W.RectFilled(dl, 0, 0, cam.sw, t, col); W.RectFilled(dl, 0, cam.sh - t, cam.sw, cam.sh, col)
+        W.RectFilled(dl, 0, t, t, cam.sh - t, col); W.RectFilled(dl, cam.sw - t, t, cam.sw, cam.sh - t, col)
+    end
+end
+
 -- Custom crosshair -------------------------------------------------------------------------------------------
 
 Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
@@ -1281,12 +1375,19 @@ local crosshair = Features.Define({
     name = "Custom crosshair",
     desc = "Draws your own crosshair in the middle of the screen, also where the game shows none.",
     enable = function() NeedsDrawing("crosshair", "The crosshair") end,
+    tick = 0.1,
+    update = function(player)
+        -- Only looks at what is under the crosshair when the crosshair is meant to react to it.
+        if Values().crossReact then Core.TryQuiet("crosshair target", ReadLooked, player) end
+    end,
 })
 
 local function DrawCrosshair(dl, v)
     local cx, cy = math.floor(cam.sw / 2) + 0.5, math.floor(cam.sh / 2) + 0.5
     local size, t = v.crossSize, v.crossThickness
     local color = (Visuals.CROSS_COLORS[v.crossColor] or Visuals.CROSS_COLORS[1])[2]
+    local info = looked.info
+    if v.crossReact and info and info.hostile and Core.time - (looked.at or -math.huge) < 0.5 then color = RED end
     local col, shadow = Theme.U32(color), Theme.U32(BLACK, 0.7)
     local style = v.crossStyle
     if style == 2 or style == 4 then
@@ -1314,7 +1415,7 @@ function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
     if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled
-            or compass.enabled or markers.enabled or WantsHits() or speedometer.enabled)
+            or compass.enabled or markers.enabled or WantsHits() or speedometer.enabled or vitalsFeature.enabled)
         or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
@@ -1327,7 +1428,9 @@ function Visuals.DrawOverlay()
     ImGui.SetNextWindowBgAlpha(0)
     if ImGui.Begin("##ncm_esp", OverlayFlags()) then
         local dl = ImGui.GetWindowDrawList()
-        if esp.enabled then
+        local espNow = esp.enabled
+        if espNow and v.espWhen == 2 then espNow = HasWeapon(player) elseif espNow and v.espWhen == 3 then espNow = Core.IsAiming(player) end
+        if espNow then
             local t0 = clock()
             -- Only NPCs really on screen use up the limits, so the ones behind you cost nobody a box.
             local drawn, skeletons = 0, 0
@@ -1371,6 +1474,10 @@ function Visuals.DrawOverlay()
         if radar.enabled and ImGui.ImDrawListAddLine then
             local fine, err = pcall(DrawRadar, dl, v)
             if not fine then Core.LogOnce("radar: " .. tostring(err)) end
+        end
+        if vitalsFeature.enabled then
+            local fine, err = pcall(DrawVitals, dl, v)
+            if not fine then Core.LogOnce("vitals: " .. tostring(err)) end
         end
         if speedometer.enabled then
             local fine, err = pcall(DrawSpeedo, dl, v)
@@ -1526,6 +1633,7 @@ esp.draw = function()
         if i % 2 == 0 then ImGui.SameLine(half) end
         Check(c[1], c[2])
     end
+    Combo("When##esp", "espWhen", { "Always", "With a weapon out", "While aiming down sights" })
     Combo("Box style##esp", "espBoxStyle", { "Full box", "Corners only" })
     Check("Colour by line of sight##esp", "espSight")
     Check("Fade with distance##esp", "espFade")
@@ -1547,6 +1655,11 @@ end
 breakReminder.draw = function()
     Slider("Every##breaks", "breakMinutes", 10, 240, "%d min")
     if breaks.since then W.Dim("Playing for " .. Visuals.Duration(Core.time - breaks.since)) end
+end
+
+vitalsFeature.draw = function()
+    Check("Red screen edge at low health##vitals", "vitalsWarn")
+    if Values().vitalsWarn then Slider("Below##vitals", "vitalsWarnAt", 5, 90, "%d%% health") end
 end
 
 speedometer.draw = function()
@@ -1600,6 +1713,7 @@ crosshair.draw = function()
     Slider("Size##cross", "crossSize", 1, 60, "%d px")
     Slider("Thickness##cross", "crossThickness", 1, 6, "%d px")
     Check("Hide while aiming down sights##cross", "crossHideAds")
+    Check("Turn red over an enemy##cross", "crossReact")
     W.Help("Hidden with the rest of the overlay while the game is paused or in a menu.")
 end
 

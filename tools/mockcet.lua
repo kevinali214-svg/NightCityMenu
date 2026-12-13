@@ -1765,6 +1765,38 @@ if not CHAOS then
         end
     end
 
+    -- Kill feed and streaks; vitals; a reacting crosshair; ESP only at chosen times
+    do
+        VZ.hits.feed, VZ.hits.streak, VZ.hits.lastKill = {}, 0, -math.huge
+        VZ.NoteKill("Scav")
+        check(#VZ.hits.feed == 1 and VZ.hits.feed[1].text == "Killed Scav" and VZ.hits.streak == 1, "kill feed: a kill is listed by name")
+        VZ.NoteKill("Scav")
+        check(VZ.hits.streak == 2 and VZ.hits.feed[#VZ.hits.feed].text:find("Double kill", 1, true) == 1, "kill feed: two quick kills are a double kill")
+        for i = 1, 12 do VZ.NoteKill(nil) end
+        check(#VZ.hits.feed <= 6 and VZ.hits.streak == 14, "kill feed: the list is capped and the streak keeps counting")
+        for i = 1, 50 do frame(0.1) end
+        VZ.NoteKill("Late")
+        check(VZ.hits.streak == 1, "kill feed: a kill after a pause starts a new streak")
+        VZ.hits.feed, VZ.hits.streak = {}, 0
+
+        if not BARE then
+            cfg.values.crossReact, cfg.values.vitalsWarn, cfg.values.vitalsWarnAt = true, true, 90
+            for _, id in ipairs({ "killfeed", "vitals", "crosshair", "esp" }) do F.Set(id, true, true) end
+            VZ.NoteKill("Shown")
+            for when = 1, 3 do
+                cfg.values.espWhen = when
+                for i = 1, 6 do frame(0.1) end
+            end
+            check(F.byId.vitals.enabled and F.byId.killfeed.enabled and F.byId.crosshair.enabled, "vitals, the kill feed and a reacting crosshair stay on while they draw")
+            local hp = VZ.vitals.pools.Health
+            check(hp == nil or (hp >= 0 and hp <= 100), "vitals: health is a percentage")
+            for _, id in ipairs({ "killfeed", "vitals", "crosshair", "esp" }) do F.Set(id, false, true) end
+            check(next(VZ.vitals.pools) == nil, "vitals: switching it off forgets the readings")
+            cfg.values.crossReact, cfg.values.vitalsWarnAt, cfg.values.espWhen = false, 30, 1
+            VZ.hits.feed, VZ.hits.streak = {}, 0
+        end
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")

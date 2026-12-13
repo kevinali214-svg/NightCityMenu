@@ -25,7 +25,7 @@ that folder.
 - **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
   distance, health, snaplines, off-screen arrows), chams, radar, custom crosshair, world ESP (loot containers,
   dropped items, vehicles), target info, threat counter, compass, location markers, hit marker, damage numbers,
-  combat statistics
+  combat statistics, kill feed, vitals bars with a low-health warning
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
   quest facts
 - **Inventory**: give any item in the game: search, categories, favourites, recently given, kits (a set of items in one click),
