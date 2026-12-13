@@ -118,7 +118,9 @@ local function DrawFeature(f, showPage, brief)
     if f.desc and f.desc ~= "" then W.Tooltip(f.desc .. "\n\nRight-click the name to pin it to Favourites.") end
     if showPage then
         ImGui.SameLine()
-        W.Dim(f.page)
+        -- The page's title as the sidebar shows it ("Aim & ESP"), not its internal name ("visuals").
+        local page = PAGE_BY_ID[f.page]
+        W.Dim(page and page.title or tostring(f.page))
     end
     ImGui.SameLine()
     local sw = W.SwitchSize()
@@ -284,7 +286,8 @@ local function DrawSettings()
     ImGui.BeginChild("##log", 0, 180, true)
     for i = #Core.log, 1, -1 do
         local e = Core.log[i]
-        local col = (KIND_COLORS[e.kind] or KIND_COLORS.info)()
+        -- Plain text for ordinary lines, so warnings and errors are what stands out in the list.
+        local col = (e.kind == "info" or not KIND_COLORS[e.kind]) and Theme.current.text or KIND_COLORS[e.kind]()
         W.Dim(e.t)
         ImGui.SameLine()
         Theme.Text(col, e.text)
