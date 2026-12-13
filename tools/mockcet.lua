@@ -1034,6 +1034,16 @@ do
     if res and res[1] then
         check(math.abs(res[1].avg - 60) < 1, "benchmark avg ~60 fps (got " .. string.format("%.1f", res[1].avg) .. ")")
     end
+    -- Numbering carries on from results kept from an earlier session.
+    if res and res[1] then
+        res[1].label = "Run 7"
+        res[2] = "junk"                                 -- a damaged entry must not break the count
+        G.StartBenchmark()
+        for i = 1, 25 * 60 do guarded("onUpdate", events.onUpdate, 1 / 60) end
+        local newest = res[#res]
+        check(type(newest) == "table" and newest.label == "Run 8", "benchmark numbering continues after kept results (got " .. tostring(type(newest) == "table" and newest.label) .. ")")
+        for i = #res, 1, -1 do if type(res[i]) ~= "table" then table.remove(res, i) end end
+    end
     M("modules/config").data.settings.lastPage = "graphics"
     clickAll = true; frame(); clickAll = false; frame()
     frame()

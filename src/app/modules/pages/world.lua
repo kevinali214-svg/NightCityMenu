@@ -434,7 +434,7 @@ function World.DrawActions(now)
     ImGui.SameLine()
     if ImGui.SmallButton("+12h") then SetTimeLater(((c.hour or 0) + 12) % 24, c.minute or 0) end
 
-    W.Section("Weather")
+    W.Section("Set the weather")
     local v = Config.data.values
     for i, w in ipairs(World.weathers) do
         if (i - 1) % 5 ~= 0 then ImGui.SameLine() end

@@ -104,7 +104,9 @@ function UI.TogglePin(id)
 end
 
 ---One toggle: name on the left, switch on the right. The description is a tooltip in compact mode.
-local function DrawFeature(f, showPage)
+---One toggle row. brief = the switch only, without the feature's own controls (used by the Home lists,
+---where a feature with many settings would bury everything below it).
+local function DrawFeature(f, showPage, brief)
     local p = Theme.current
     ImGui.PushID(f.id)
     ImGui.AlignTextToFramePadding()
@@ -125,7 +127,7 @@ local function DrawFeature(f, showPage)
     local v, pressed = W.Switch(f.id, f.enabled)
     if pressed then Features.Set(f, v) end
     if not Config.data.settings.compactRows and f.desc and f.desc ~= "" then W.Wrapped(f.desc) end
-    if f.draw and f.enabled then
+    if f.draw and f.enabled and not brief then
         ImGui.Indent(14)
         UI.Guard(f.name .. " controls", f.draw)
         ImGui.Unindent(14)
@@ -382,10 +384,10 @@ function UI.DrawHome(now)
 
     local active = Features.ActiveList()
     if #active > 0 then
-        W.Section("Active now", #active .. " on")
+        W.Section("Active now", #active .. " on; each one's settings are on its own page")
         ImGui.PushID("homeactive")
         for _, f in ipairs(active) do
-            if not Config.data.pinned[f.id] then UI.DrawFeatureRow(f, true) end
+            if not Config.data.pinned[f.id] then UI.DrawFeatureRow(f, true, true) end
         end
         ImGui.PopID()
     end

@@ -470,7 +470,16 @@ end
 
 function Graphics.StartBenchmark()
     if bench then return end
-    benchRuns = benchRuns + 1
+    -- Numbering carries on from the results kept from earlier sessions, so two rows never share a name.
+    local kept = Config.data.values.benchmarks
+    local last = 0
+    if type(kept) == "table" then
+        for _, r in ipairs(kept) do
+            local k = type(r) == "table" and tonumber(tostring(r.label):match("^Run (%d+)$")) or nil
+            if k and k > last then last = k end
+        end
+    end
+    benchRuns = math.max(benchRuns, last) + 1
     local n = benchRuns
     local label = benchName ~= "" and benchName or ("Run " .. n)
     bench = { left = BENCH_SECONDS, label = label, sum = 0, n = 0, frames = {}, settings = SettingsSummary() }
