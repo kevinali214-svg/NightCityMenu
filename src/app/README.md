@@ -36,6 +36,8 @@ that folder.
   vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
 - **Teleport**: map pin, tracked quest objective, where you look, a temporary beacon, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
+- **Scenes** (adult content): play the game's own two-person intimate scenes on two NPCs you pick. Needs
+  Appearance Menu Mod. Adult NPCs only.
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game

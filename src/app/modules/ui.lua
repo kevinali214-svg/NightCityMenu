@@ -21,6 +21,7 @@ local Graphics = require("modules/pages/graphics")
 local Spawner = require("modules/pages/spawner")
 local Peds = require("modules/pages/peds")
 local Console = require("modules/pages/console")
+local Scenes = require("modules/pages/scenes")
 local E = require("modules/entities")
 
 local UI = { search = "" }
@@ -38,6 +39,7 @@ local PAGES = {
     { id = "teleport",    title = "Teleport",    blurb = "Saved places, blink and coordinates.",       custom = Teleport.Draw },
     { id = "spawner",     title = "Spawner",     blurb = "NPCs and vehicles, including ones added by mods.", custom = Spawner.Draw },
     { id = "peds",        title = "NPC Control", blurb = "Command, befriend, freeze or remove NPCs.",   custom = Peds.Draw },
+    { id = "scenes",      title = "Scenes",      blurb = "Adult content: play the game's two-person scenes on NPCs.", custom = Scenes.Draw },
     { id = "console",     title = "Lua Console", blurb = "Run your own Lua against the game.",          custom = Console.Draw },
     { id = "graphics",    title = "Graphics",    blurb = "FPS counter, live settings, presets, benchmark.", actions = Graphics.Draw },
     { id = "settings",    title = "Settings",    blurb = "Look & feel, HUD, hotkeys, diagnostics." },
@@ -51,7 +53,7 @@ local NAV = {
     { title = "Overview",  pages = { "home" } },
     { title = "Character", pages = { "player", "combat", "visuals", "progression" } },
     { title = "World",     pages = { "inventory", "loot", "vehicles", "world", "teleport" } },
-    { title = "Spawning",  pages = { "spawner", "peds" } },
+    { title = "Spawning",  pages = { "spawner", "peds", "scenes" } },
     { title = "System",    pages = { "graphics", "console", "settings" } },
 }
 
@@ -59,7 +61,7 @@ local NAV = {
 local ICONS = {
     home = "ViewDashboard", player = "Account", combat = "Pistol", visuals = "CrosshairsGps", progression = "TrendingUp",
     inventory = "BagPersonal", loot = "TreasureChest", vehicles = "Car", world = "Earth", teleport = "MapMarker",
-    spawner = "AccountMultiplePlus", peds = "AccountCog", console = "Console", graphics = "Monitor", settings = "Cog",
+    spawner = "AccountMultiplePlus", peds = "AccountCog", scenes = "AccountHeart", console = "Console", graphics = "Monitor", settings = "Cog",
 }
 local GROUP_OF = {}
 for _, group in ipairs(NAV) do

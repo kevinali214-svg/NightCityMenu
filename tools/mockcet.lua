@@ -1865,6 +1865,106 @@ if not CHAOS then
         settle()
     end
 
+    -- Scenes page: adults only, two different actors, devices spawned and removed, parts stepped
+    do
+        local SC = M("modules/pages/scenes")
+        local workspotCalls, spawnedDevices, removedDevices = {}, 0, 0
+        local function person(opts)
+            opts = opts or {}
+            local id = { hash = opts.hash }
+            local ent
+            ent = {
+                IsNPC = function() return true end,
+                GetEntityID = function() return id end,
+                IsCharacterChildren = function() return opts.child == true end,
+                GetRecordID = function() return opts.record or "Character.afterlife_merc" end,
+                GetCurrentAppearanceName = function() return { value = opts.look or "merc_01" } end,
+                FindComponentByName = function(_, name) return (opts.body or "fx_woman_base") == name and {} or nil end,
+                GetDisplayName = function() return opts.name or "Merc" end,
+                GetWorldPosition = function() return { x = 5, y = 6, z = 7 } end,
+                GetWorldOrientation = function() return { ToEulerAngles = function() return { yaw = 90 } end } end,
+                GetWorldTransform = function() return { SetPosition = function() end, SetOrientationEuler = function() end } end,
+            }
+            return ent, id
+        end
+        check(SC.IsAdult(nil) == false, "scenes: nothing is not an actor")
+        check(SC.IsAdult((person({ child = true }))) == false, "scenes: a child NPC is refused")
+        check(SC.IsAdult((person({ record = "Character.child_street_01" }))) == false, "scenes: a child record is refused")
+        check(SC.IsAdult((person({ look = "kid_playing" }))) == false, "scenes: a child appearance is refused")
+        check(SC.IsAdult((person({ body = "fx_man_big" }))) == false, "scenes: a body without the scene animations is refused")
+        check(SC.IsAdult((person({ body = "fx_man_base" }))) == true, "scenes: an adult is accepted")
+
+        local a, idA = person({ hash = 7001, name = "Ann" })
+        local b, idB = person({ hash = 7002, name = "Bo", body = "fx_man_base" })
+        check(SC.SetActor(1, (person({ child = true, hash = 7003 }))) == false and SC.actor[1] == nil, "scenes: a child cannot be picked")
+        check(SC.SetActor(1, a) == true and SC.name[1] == "Ann", "scenes: actor A is picked")
+        check(SC.SetActor(2, a) == false, "scenes: the same NPC cannot be both actors")
+        check(SC.Start() == false, "scenes: no start with one actor")
+        check(SC.SetActor(2, b) == true, "scenes: actor B is picked")
+
+        local names = {}
+        for _, scene in ipairs(SC.LIST) do
+            check(type(scene[1]) == "string" and #scene[2] >= 2, "scenes: every scene has at least two parts")
+            names[scene[1]] = true
+        end
+        check(SC.AnimName(1) ~= SC.AnimName(2), "scenes: the two actors start on different parts")
+
+        -- With the spawner and the entities in place, the whole run: start, step, swap, stop.
+        local realFind, realSpawner = Game.FindEntityByID, rawget(_G, "exEntitySpawner")
+        local devices = {}
+        Game.FindEntityByID = function(id)
+            if id == idA then return a elseif id == idB then return b end
+            if type(id) == "table" and devices[id] then return devices[id] end
+            return realFind(id)
+        end
+        check(SC.Available() == (realSpawner ~= nil), "scenes: availability follows the spawner")
+        rawset(_G, "exEntitySpawner", {
+            Spawn = function(path)
+                assert(type(path) == "string" and path:find("workspot_anim", 1, true), "device path")
+                spawnedDevices = spawnedDevices + 1
+                local id = { hash = 8000 + spawnedDevices }
+                devices[id] = { device = true }
+                return id
+            end,
+            Despawn = function(dev) assert(dev and dev.device, "despawn a device"); removedDevices = removedDevices + 1 end,
+        })
+        local realWorkspots = Game.GetWorkspotSystem
+        Game.GetWorkspotSystem = function() return {
+            PlayInDeviceSimple = function(_, dev, npc, _, comp) assert(dev.device and (npc == a or npc == b) and comp == "amm_workspot_custom_base", "play args") end,
+            SendJumpToAnimEnt = function(_, npc, anim) workspotCalls[#workspotCalls + 1] = anim end,
+            StopInDevice = function() workspotCalls[#workspotCalls + 1] = "stop" end,
+        } end
+
+        if not CHAOS then
+            check(SC.Start() == true and SC.pending ~= nil and spawnedDevices == 2, "scenes: starting spawns one device per actor")
+            for i = 1, 4 do frame(0.1) end
+            check(SC.playing == true and SC.pending == nil, "scenes: the scene plays once the devices exist")
+            check(workspotCalls[#workspotCalls - 1] == SC.AnimName(1) and workspotCalls[#workspotCalls] == SC.AnimName(2), "scenes: each actor is sent to their part")
+            local before = SC.AnimName(2)
+            SC.StepPart(2)
+            check(SC.AnimName(2) ~= before and workspotCalls[#workspotCalls] == SC.AnimName(2), "scenes: stepping a part changes what that actor plays")
+            SC.StepScene(1)
+            check(SC.scene == 2 and SC.playing, "scenes: the next scene plays straight away")
+            SC.Swap()
+            for i = 1, 4 do frame(0.1) end
+            check(SC.name[1] == "Bo" and SC.playing and spawnedDevices == 4 and removedDevices == 2, "scenes: swapping restarts with the roles exchanged")
+            SC.Stop()
+            check(not SC.playing and removedDevices == 4 and SC.device[1] == nil, "scenes: stopping removes both devices")
+            -- An actor that disappears ends the scene.
+            SC.Start()
+            for i = 1, 4 do frame(0.1) end
+            local gone = idB
+            Game.FindEntityByID = function(id) if id == gone then return nil end if id == idA then return a end if devices[id] then return devices[id] end return realFind(id) end
+            frame(0.1)
+            check(not SC.playing, "scenes: a despawned actor ends the scene")
+        end
+        SC.Stop(true)
+        Game.FindEntityByID, Game.GetWorkspotSystem = realFind, realWorkspots
+        rawset(_G, "exEntitySpawner", realSpawner)
+        SC.actor, SC.name, SC.scene, SC.part = { nil, nil }, { "-", "-" }, 1, { 1, 2 }
+        check(SC.Start() == false, "scenes: nothing starts without Appearance Menu Mod's spawner or actors")
+    end
+
     -- Overlay layout, the beacon and the getting-started card
     do
         local TP4 = M("modules/pages/teleport")

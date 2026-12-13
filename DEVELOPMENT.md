@@ -26,6 +26,7 @@ to load in the game, the loader keeps the previous build running and shows the e
 - A hotkey ID that did not exist when the game started needs CET "Reload All Mods" once.
 - Changes to `src/loader/` also need "Reload All Mods" once (deploy.ps1 tells you).
 - Every feature's `disable` must fully undo its `enable`: hot reload relies on it.
+- App code has no `_G` in the game (the mock has one). Read an optional global inside `pcall(function() return name end)`.
 
 ## Working on the menu
 - Edit only `src/`. After changes run `tools\deploy.ps1` (or rely on a running `watch.ps1`).
