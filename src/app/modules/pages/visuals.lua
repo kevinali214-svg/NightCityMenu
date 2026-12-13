@@ -57,6 +57,7 @@ local function Wanted()
     if f.esp.enabled then range = math.max(range, v.espRange) end
     if f.chams.enabled then range = math.max(range, v.chamsRange) end
     if f.radar and f.radar.enabled then range = math.max(range, v.radarRange) end
+    if f.threat and f.threat.enabled then range = math.max(range, v.threatRange) end
     return range
 end
 
@@ -828,6 +829,41 @@ local function DrawTargetInfo(dl)
     if info.dist then Text(dl, x, line, Theme.U32(WHITE, 0.8), shadow, string.format("%.0f m", info.dist)) end
 end
 
+-- Threat counter: how many enemies are near, and how near ---------------------------------------------------
+
+local threat = Features.Define({
+    id = "threat", page = "visuals", group = "Threat counter",
+    name = "Threat counter",
+    desc = "Shows how many enemies are around you and how far the nearest one is, at the top of the screen.",
+    enable = function() NeedsDrawing("threat", "The threat counter") end,
+    update = function() Track() end,
+})
+
+---@return integer count, number? nearest  hostile NPCs within `range` metres
+function Visuals.Threats(range)
+    local count, nearest = 0, nil
+    for _, e in ipairs(tracked) do
+        if e.hostile and e.dist <= range then
+            count = count + 1
+            if not nearest or e.dist < nearest then nearest = e.dist end
+        end
+    end
+    return count, nearest
+end
+
+local function DrawThreat(dl, v)
+    if not ImGui.ImDrawListAddText then return end
+    local count, nearest = Visuals.Threats(v.threatRange)
+    if count == 0 then return end
+    local label = string.format("%d %s  ·  nearest %.0f m", count, count == 1 and "enemy" or "enemies", nearest)
+    local tw = 0
+    pcall(function() tw = ImGui.CalcTextSize(label) end)
+    if type(tw) ~= "number" then tw = 0 end
+    local x, y = cam.sw / 2 - tw / 2, cam.sh * 0.085
+    W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
+    Text(dl, x, y, Theme.U32(RED), Theme.U32(BLACK, 0.8), label)
+end
+
 -- Custom crosshair -------------------------------------------------------------------------------------------
 
 Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
@@ -871,7 +907,7 @@ end
 function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
-    if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled)
+    if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled)
         or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
@@ -912,6 +948,10 @@ function Visuals.DrawOverlay()
         if targetInfo.enabled and not Core.overlayOpen then
             local fine, err = pcall(DrawTargetInfo, dl)
             if not fine then Core.LogOnce("target info: " .. tostring(err)) end
+        end
+        if threat.enabled then
+            local fine, err = pcall(DrawThreat, dl, v)
+            if not fine then Core.LogOnce("threat counter: " .. tostring(err)) end
         end
         if radar.enabled and ImGui.ImDrawListAddLine then
             local fine, err = pcall(DrawRadar, dl, v)
@@ -1074,6 +1114,11 @@ worldEsp.draw = function()
     Check("Also empty containers##world", "worldEmpty")
     Slider("Range##world", "worldRange", 10, 100, "%d m")
     W.Help(string.format("Containers are yellow, items green, vehicles violet and anything a quest needs orange. The nearest %d are marked.", MAX_WORLD))
+end
+
+threat.draw = function()
+    Slider("Range##threat", "threatRange", 10, 150, "%d m")
+    W.Help("Counts NPCs that are hostile to you right now. Nothing is shown while there are none.")
 end
 
 radar.draw = function()

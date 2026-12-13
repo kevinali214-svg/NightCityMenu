@@ -158,6 +158,68 @@ autoheal.draw = function()
     if used and type(v) == "number" then values.autoHealAt = v; Config.Touch() end
 end
 
+-- Camera --------------------------------------------------------------------------------------------
+-- Field of view and zoom share one camera: zoom wins while it is on, and the game's own value comes
+-- back when both are off.
+
+local camera = { original = nil }
+Player.camera = camera
+local fovFeature, zoomFeature
+
+local function ApplyFov(player)
+    if not player then return end
+    local values = Config.data.values
+    local want = nil
+    if zoomFeature.enabled then want = values.zoomFov elseif fovFeature.enabled then want = values.fovValue end
+    local comp = player:GetFPPCameraComponent()
+    if want then
+        if not camera.original then
+            local now = comp:GetFOV()
+            camera.original = (type(now) == "number" and now > 1 and now < 179) and now or 68
+        end
+        comp:SetFOV(want)
+    elseif camera.original then
+        comp:SetFOV(camera.original)
+        camera.original = nil
+    end
+end
+
+fovFeature = Features.Define({
+    id = "fov", page = "player", group = "Camera",
+    name = "Custom field of view",
+    desc = "Sets your first-person field of view beyond what the game's settings allow.",
+    enable = ApplyFov, disable = ApplyFov,
+    session = function() camera.original = nil end,
+    tick = 0.25,
+    update = ApplyFov,          -- the game puts its own value back now and then
+})
+
+zoomFeature = Features.Define({
+    id = "zoom", page = "player", group = "Camera",
+    name = "Zoom",
+    desc = "Zooms your view in like binoculars. Bind it to a key to flick it on and off.",
+    enable = ApplyFov, disable = ApplyFov,
+    tick = 0.25,
+    update = ApplyFov,
+})
+
+local function FovSlider(label, key, min, max)
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt(label, values[key], min, max, "%d degrees")
+    if used and type(v) == "number" then
+        values[key] = v
+        Config.Touch()
+        Core.Defer("field of view", function() ApplyFov(Core.Player()) end)
+    end
+end
+
+fovFeature.draw = function()
+    FovSlider("Field of view##fov", "fovValue", 30, 130)
+    W.Help("Very wide views stretch the edges of the screen and can show the inside of your own body.")
+end
+zoomFeature.draw = function() FovSlider("Zoomed view##zoom", "zoomFov", 5, 60) end
+
 -- Movement ------------------------------------------------------------------------------------------
 
 local jump = ModifierFeature({

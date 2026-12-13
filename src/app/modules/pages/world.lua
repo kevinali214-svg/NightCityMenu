@@ -111,6 +111,39 @@ slowmo.draw = function()
     end
 end
 
+local AIM_DILATION = "NightCityMenuAim"
+local aimSlow = { on = false }
+World.aimSlow = aimSlow
+
+local function AimSlowOff()
+    if not aimSlow.on then return end
+    aimSlow.on = false
+    pcall(function() Game.GetTimeSystem():UnsetTimeDilation(AIM_DILATION) end)
+end
+
+local aimSlowFeature = Features.Define({
+    id = "aimslow", page = "world", group = "Time",
+    name = "Bullet time while aiming",
+    desc = "The world slows down for as long as you aim down sights, and runs normally again when you stop.",
+    disable = AimSlowOff,
+    session = function() aimSlow.on = false end,
+    update = function(player)
+        local aiming = Core.IsAiming(player) and not Core.cache.inVehicle
+        if aiming and not aimSlow.on then
+            aimSlow.on = true
+            Game.GetTimeSystem():SetTimeDilation(AIM_DILATION, Config.data.values.aimTimeScale)
+        elseif not aiming then
+            AimSlowOff()
+        end
+    end,
+})
+aimSlowFeature.draw = function()
+    ImGui.SetNextItemWidth(240)
+    local v, used = ImGui.SliderFloat("World speed##aimslow", Config.data.values.aimTimeScale, 0.05, 0.95, "%.2fx")
+    if used and type(v) == "number" then Config.data.values.aimTimeScale = v; Config.Touch() end
+    W.Help("You slow down with the world, as with Slow motion. The speed is picked up the next time you start aiming.")
+end
+
 local STOP = "NightCityMenuStop"
 Features.Define({
     id = "stoptime", page = "world", group = "Time",

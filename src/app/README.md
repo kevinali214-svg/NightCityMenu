@@ -17,26 +17,26 @@ that folder.
 
 ## Pages
 - **Home**: status tiles, quick actions, your pinned favourites, what is switched on, and a tile for every page
-- **Player**: invulnerability, auto heal, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
+- **Player**: invulnerability, auto heal, custom field of view, zoom, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
   air dash, run speed, noclip, bonus health / armor / RAM, no cooldowns, invisibility, never wanted, wanted level,
   self buffs, quick save
 - **Combat**: infinite ammo, no recoil, fire rate, extra projectiles, bigger magazine, fast reload, bullet effects,
   always critical, one-hit kills, damage multiplier, kill and freeze auras, aim powers, weapon builds
 - **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
   distance, health, snaplines, off-screen arrows), chams, radar, custom crosshair, world ESP (loot containers,
-  dropped items, vehicles), target info
+  dropped items, vehicles), target info, threat counter
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, quest facts
 - **Inventory**: give any item in the game: search, categories, favourites, give by TweakDB ID
 - **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
   (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
 - **Vehicles**: repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
   vehicle, garage
-- **World**: time of day, freeze time, time lapse, slow motion, stop time, weather, autosave timer, chaos actions
+- **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, autosave timer, chaos actions
 - **Teleport**: map pin, where you look, saved locations, back-history, blink, coordinates
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game
-- **Settings**: themes, text size, window opacity, effects, toasts, HUD, profiles (the whole setup under a name), diagnostics
+- **Settings**: themes, text size, window opacity, effects, toasts, HUD, profiles (the whole setup under a name, shareable as text), diagnostics
 
 ## Hotkeys
 Every toggle and most quick actions can be bound in the CET overlay -> Bindings, under Night City Menu.

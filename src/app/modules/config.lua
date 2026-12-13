@@ -84,6 +84,10 @@ local function Defaults()
             crossThickness = 2,
             crossColor = 1,
             autoHealAt = 40,        -- auto heal: below this % of health
+            fovValue = 90,          -- custom field of view, degrees
+            zoomFov = 20,
+            aimTimeScale = 0.4,     -- bullet time while aiming
+            threatRange = 60,       -- threat counter
             autosaveMinutes = 10,
             worldRange = 40,        -- world ESP
             worldContainers = true,
@@ -128,6 +132,7 @@ local RANGES = {
         radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
+        fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,

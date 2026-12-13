@@ -107,6 +107,22 @@ function Core.Player()
     return player
 end
 
+local aimState = nil
+---True while the player aims down sights.
+function Core.IsAiming(player)
+    if aimState == nil then
+        aimState = 6
+        pcall(function()
+            local n = EnumInt(gamePSMUpperBodyStates.Aim)
+            if type(n) == "number" then aimState = n end
+        end)
+    end
+    local ok, state = pcall(function()
+        return player:GetPlayerStateMachineBlackboard():GetInt(GetAllBlackboardDefs().PlayerStateMachine.UpperBody)
+    end)
+    return ok and state == aimState
+end
+
 function Core.InGame()
     return Core.sessionKey ~= nil and Core.Player() ~= nil
 end

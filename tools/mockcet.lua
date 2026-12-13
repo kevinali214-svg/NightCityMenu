@@ -1507,6 +1507,32 @@ if not CHAOS then
         cfg.values.worldVehicles, cfg.values.autosaveMinutes = false, 10
     end
 
+    -- Camera: zoom wins over the custom field of view, and the game's own value comes back after both
+    do
+        local PL2, WD2 = M("modules/pages/player"), M("modules/pages/world")
+        F.Set("fov", true, true)
+        check(F.byId.fov.enabled and type(PL2.camera.original) == "number", "field of view: the game's own value is remembered")
+        F.Set("zoom", true, true)
+        for i = 1, 6 do frame(0.1) end
+        F.Set("zoom", false, true)
+        check(PL2.camera.original ~= nil, "zoom off with a custom field of view on keeps the remembered value")
+        F.Set("fov", false, true)
+        check(PL2.camera.original == nil, "field of view: switching both off gives the camera back")
+
+        F.Set("aimslow", true, true)
+        for i = 1, 6 do frame(0.1) end
+        F.Set("aimslow", false, true)
+        check(WD2.aimSlow.on == false, "bullet time: switching it off always ends the slow motion")
+
+        if not BARE then
+            F.Set("threat", true, true)
+            for i = 1, 10 do frame(0.1) end
+            local count, nearest = VZ.Threats(cfg.values.threatRange)
+            check(type(count) == "number" and (count == 0 or type(nearest) == "number"), "threat counter: counts enemies and the nearest distance")
+            F.Set("threat", false, true)
+        end
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")
@@ -1530,6 +1556,21 @@ if not CHAOS then
             "profiles: a hand-edited profile is clamped and cannot add or mistype settings")
         check(PF.Save("test profile") and #cfg.profiles == slot, "profiles: saving under the same name replaces")
         check(not PF.Apply(99), "profiles: an empty slot is refused")
+        -- Sharing: a profile survives the round trip as text, and only known settings come back in
+        local shared = PF.Export(slot)
+        check(type(shared) == "string" and shared:sub(1, 12) == "NCM-PROFILE:", "profiles: a profile exports as marked text")
+        check(PF.Import(shared) and #cfg.profiles == slot + 1, "profiles: exported text imports as a new profile")
+        local copy = cfg.profiles[slot + 1]
+        check(copy.name == "test profile (2)" and copy.features.godmode == true and copy.values.flySpeed == cfg.profiles[slot].values.flySpeed,
+            "profiles: the import keeps toggles and sliders and gets its own name")
+        check(not PF.Import("hello") and not PF.Import("NCM-PROFILE:{broken") and not PF.Import(nil), "profiles: text that is not a profile is refused")
+        check(PF.Import('NCM-PROFILE:{"name":"x","features":{"godmode":true,"nope":true,"stamina":"yes"},"values":{"flySpeed":"fast","bogus":1,"aimRange":70}}'),
+            "profiles: a profile with unknown parts still imports")
+        local odd = cfg.profiles[#cfg.profiles]
+        check(odd.features.godmode == true and odd.features.nope == nil and odd.features.stamina == nil, "profiles: unknown or mistyped toggles are dropped on import")
+        check(odd.values.flySpeed == nil and odd.values.bogus == nil and odd.values.aimRange == 70, "profiles: unknown or mistyped settings are dropped on import")
+        check(not PF.Import('NCM-PROFILE:{"name":"empty","features":{"nope":true}}'), "profiles: a profile with nothing usable is refused")
+        PF.Delete(#cfg.profiles); PF.Delete(#cfg.profiles)
         PF.Delete(slot)
         check(#cfg.profiles == before, "profiles: a profile is deleted")
         F.Set("godmode", false, true)
