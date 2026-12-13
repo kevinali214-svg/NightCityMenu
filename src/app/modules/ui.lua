@@ -227,7 +227,7 @@ local function DrawSettings()
     end
     check("Game HUD messages", "hudWarnings", "Also show messages with the game's own on-screen warning text.")
     check("Active-features HUD", "hud", "Lists active toggles on screen while the CET overlay is closed.")
-    check("Info readout", "hudInfo", "Adds the clock, the direction you face, your coordinates and your vehicle's speed to the HUD.")
+    check("Info readout", "hudInfo", "Adds the clock, the direction you face, your coordinates, your vehicle's speed and the distance to the tracked quest objective to the HUD.")
     if s.hud or s.hudInfo then
         ImGui.SameLine()
         ImGui.SetNextItemWidth(140)
@@ -736,6 +736,12 @@ function UI.DrawHud()
             ImGui.Text(string.format("%02d:%02d   %s", c.hour or 0, c.minute or 0, points[math.floor(yaw / 45 + 0.5) % 8 + 1]))
             ImGui.Text(string.format("%.0f, %.0f, %.0f", c.pos.x, c.pos.y, c.pos.z))
             if c.speed then ImGui.Text(string.format("%.0f km/h", c.speed * 3.6)) end
+            -- Distance to the tracked quest objective, when it has a marker.
+            local ok, q = pcall(Teleport.QuestTarget)
+            if ok and type(q) == "table" and type(q.x) == "number" then
+                local d = math.sqrt((q.x - c.pos.x) ^ 2 + (q.y - c.pos.y) ^ 2)
+                ImGui.Text(d >= 1000 and string.format("Quest %.1f km", d / 1000) or string.format("Quest %.0f m", d))
+            end
         end
         for _, f in ipairs(active) do W.Dim("· " .. f.name) end
     end
