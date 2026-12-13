@@ -596,8 +596,12 @@ end
 
 ---Key / value row used in info panels.
 function W.KeyValue(key, value, width)
+    local start = ImGui.GetCursorPosX()
+    if type(start) ~= "number" then start = 0 end
     W.Dim(key)
-    ImGui.SameLine((width or 150) * (tonumber(Config.data.settings.fontScale) or 1))
+    -- The value column moves right for a label too long for it, so the two never overlap.
+    local col = (width or 150) * (tonumber(Config.data.settings.fontScale) or 1)
+    ImGui.SameLine(math.max(col, start + W.TextWidth(tostring(key)) + 14))
     ImGui.Text(tostring(value))
 end
 

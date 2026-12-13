@@ -359,7 +359,7 @@ function Vehicles.Draw(now)
     ImGui.SameLine()
     if W.Button("Next station", 120) then Vehicles.NextStation() end
     ImGui.SameLine()
-    ImGui.SetNextItemWidth(170)
+    ImGui.SetNextItemWidth(240)
     local values = require("modules/config").data.values
     local station, picked = ImGui.Combo("##station", (values.radioStation or 1) - 1, Vehicles.STATIONS, #Vehicles.STATIONS)
     if picked and type(station) == "number" then
@@ -380,13 +380,14 @@ function Vehicles.Draw(now)
     W.Help("These act on the vehicle under your crosshair, locked or not. Sirens only exist on police vehicles.")
 
     W.Section("Spawn a vehicle", "any vehicle in the game, including modded ones")
-    if W.Primary("Open the vehicle spawner") then
+    if W.Primary("Browse vehicles in the Armory") then
         local Config = require("modules/config")
-        Config.data.values.spawnerTab = 2
-        Config.data.settings.lastPage = "spawner"
+        Config.data.values.armoryTab = 4
+        Config.data.settings.lastPage = "armory"
         Config.Touch()
     end
-    W.Help("The garage below adds vehicles to the list you call from your phone. The spawner puts one in front of you right now.")
+    W.Help("The Armory lists every vehicle with its picture and numbers and puts one in front of you right now. "
+        .. "The garage below adds vehicles to the list you call from your phone.")
     DrawGarage(now)
 end
 
