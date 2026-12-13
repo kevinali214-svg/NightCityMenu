@@ -25,6 +25,7 @@ local Gui = require("modules/gui")
 local W = require("modules/widgets")
 
 Core.config = Config.Load()
+if Config.loadError then Core.After(3, "config warning", function() Core.Notify(Config.loadError, "warn") end) end
 Theme.Select(Config.data.settings.theme)
 
 -- Hotkeys must be registered while the mod loads ------------------------------------------------
@@ -47,6 +48,12 @@ hotkey("flip", "Flip vehicle upright", Vehicles.Flip)
 hotkey("hud", "Show / hide active-features HUD", function()
     Config.data.settings.hud = not Config.data.settings.hud
     Config.Touch()
+    Core.Notify("Active-features HUD " .. (Config.data.settings.hud and "shown" or "hidden"), "info")
+end)
+hotkey("hudinfo", "Show / hide the info readout (clock, coordinates, speed)", function()
+    Config.data.settings.hudInfo = not Config.data.settings.hudInfo
+    Config.Touch()
+    Core.Notify("Info readout " .. (Config.data.settings.hudInfo and "shown" or "hidden"), "info")
 end)
 hotkey("panic", "PANIC: disable every feature", Features.DisableAll)
 hotkey("locktarget", "NPC Control: lock the NPC / vehicle under the crosshair", Peds.LockLookedAt)
@@ -67,6 +74,8 @@ hotkey("squadattack", "Squad: attack the NPC I am looking at", Spawner.SquadAtta
 hotkey("despawnall", "Spawner: despawn everything spawned by the menu", function()
     Core.Defer("Despawn", function() Entities.DespawnAll() end)
 end)
+hotkey("horn", "Vehicle: sound the horn", Vehicles.Horn)
+hotkey("nextstation", "Vehicle: next radio station", Vehicles.NextStation)
 hotkey("runlua", "Run Lua console code", function() Console.Run() end)
 
 -- Events ------------------------------------------------------------------------------------------
@@ -82,8 +91,8 @@ registerForEvent("onInit", function()
     stage("travel init", Teleport.Init)
     Core.OnSessionStart(Features.OnSession)
     Core.OnSessionStart(Entities.OnSession)
-    -- Record which graphics options this game version offers (lets presets be tuned to it).
-    Core.OnSessionStart(Graphics.DumpOptions)
+    -- Development builds record which graphics options this game version offers (for tuning presets).
+    if not (Loader and Loader.build and Loader.build.release) then Core.OnSessionStart(Graphics.DumpOptions) end
     Core.OnSessionStart(Graphics.LogState)
     -- The player's entity ID can be identical across loads, so a fresh attach forces a new session.
     stage("session observer", function()
@@ -118,8 +127,12 @@ registerForEvent("onUpdate", function(dt)
 end)
 
 local function DrawEverything()
+    local s = Config.data.settings
+    Theme.effects, Theme.opacity = s.effects ~= false, Core.Clamp(tonumber(s.opacity) or 0.97, 0.3, 1)
+    Gui.fontScale = tonumber(s.fontScale) or 1
     if Core.overlayOpen then UI.Guard("main window", UI.DrawMain) end
     UI.Guard("hud", UI.DrawHud)
+    UI.Guard("esp overlay", require("modules/pages/visuals").DrawOverlay)
     UI.Guard("fps overlay", Graphics.DrawOverlay)
     UI.Guard("toasts", UI.DrawToasts)
 end
@@ -136,6 +149,7 @@ end)
 registerForEvent("onShutdown", function()
     -- Leave the world as we found it: time dilation would otherwise stick until the game restarts.
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)
+    pcall(function() Features.Unload() end)      -- e.g. Stop time must not outlive the mod
     pcall(Core.RunDelayed, true)
     pcall(Entities.Unload)
     if Config.dirty then pcall(Config.Save) end

@@ -110,7 +110,7 @@ local ui = {
     npc = { query = "", group = 1, page = 0 },
     vehicle = { query = "", group = 1, page = 0 },
     favRev = 0,
-    customId = "",
+    customId = { npc = "", vehicle = "" },
 }
 
 local known = { at = -math.huge, ids = {} }
@@ -123,6 +123,22 @@ local function Exists(record)
         local ok, rec = pcall(function() return TweakDB:GetRecord(record) end)
         v = ok and rec ~= nil
         known.ids[record] = v
+    end
+    return v
+end
+
+local RECORD_CLASS = { npc = "gamedataCharacter_Record", vehicle = "gamedataVehicle_Record" }
+local kinds = { at = -math.huge, ids = {} }
+
+---Whether a record that exists is the right sort of thing to spawn as `kind`. Only a definite "no" counts.
+local function IsKind(record, kind)
+    if Core.time - kinds.at > 5 then kinds.at, kinds.ids = Core.time, {} end
+    local key = kind .. "|" .. record
+    local v = kinds.ids[key]
+    if v == nil then
+        local ok, is = pcall(function() return TweakDB:GetRecord(record):IsA(RECORD_CLASS[kind]) end)
+        v = not (ok and is == false)
+        kinds.ids[key] = v
     end
     return v
 end
@@ -158,12 +174,21 @@ end
 function Spawner.SpawnSquad(index)
     local squad = Spawner.SQUADS[index]      -- (the presets are defined further down this file)
     if not squad then return 0 end
-    local n = 0
+    local n, refused = 0, false
     for _, record in ipairs(squad[2]) do
-        if Exists(record) and E.Request("npc", record, squad[1], { mode = "companion" }, 1) then n = n + 1 end
+        if Exists(record) then
+            if E.Request("npc", record, squad[1], { mode = "companion" }, 1) then
+                n = n + 1
+            else
+                refused = true      -- the reason was already shown once: do not repeat it for every member
+                break
+            end
+        end
     end
     if n > 0 then
         Core.Log("info", string.format("Spawn queued: squad %s (%d)", squad[1], n))
+    elseif not refused then
+        Core.Notify("None of the " .. squad[1] .. " squad exist in this game version.", "warn")
     end
     return n
 end
@@ -243,13 +268,13 @@ local function DrawBrowser(kind, catalog, groups, view, accept)
 
     ImGui.SetNextItemWidth(240)
     local q, changed = ImGui.InputTextWithHint("##search" .. kind, "Search name or ID...", view.query, 96)
-    if changed then view.query = q end
+    if changed and type(q) == "string" and q ~= view.query then view.query = q; view.page = 0 end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(210)
     local labels = {}
     for i, g in ipairs(groups) do labels[i] = g[1] end
     local idx, picked = ImGui.Combo("##group" .. kind, view.group - 1, labels, #labels)
-    if picked then view.group = Core.Clamp(idx + 1, 1, #groups) end
+    if picked then view.group = Core.Clamp(idx + 1, 1, #groups); view.page = 0 end
     ImGui.SameLine()
     if ImGui.SmallButton("Reload##" .. kind) then catalog:Start() return end
     W.Tooltip("Read the list again (after installing a mod without restarting, for example).")
@@ -304,16 +329,18 @@ end
 
 local function DrawCustom(kind, hint)
     ImGui.SetNextItemWidth(300)
-    local text, changed = ImGui.InputTextWithHint("##custom" .. kind, hint, ui.customId, 256)
-    if changed and type(text) == "string" then ui.customId = text end
+    local text, changed = ImGui.InputTextWithHint("##custom" .. kind, hint, ui.customId[kind], 256)
+    if changed and type(text) == "string" then ui.customId[kind] = text end
     ImGui.SameLine()
-    local valid = ui.customId ~= "" and Exists(ui.customId)
+    local id = (ui.customId[kind]:gsub("^%s+", ""):gsub("%s+$", ""))
+    local exists = id ~= "" and Exists(id)
+    local valid = exists and IsKind(id, kind)
     W.BeginDisabled(not valid)
-    if W.Button("Spawn by ID##" .. kind) then Spawner.Spawn(kind, ui.customId, pretty(ui.customId)) end
+    if W.Button("Spawn by ID##" .. kind) then Spawner.Spawn(kind, id, pretty(id)) end
     W.EndDisabled()
-    if ui.customId ~= "" and not valid then
+    if id ~= "" and not valid then
         ImGui.SameLine()
-        W.Chip("unknown ID", Theme.current.danger)
+        W.Chip(not exists and "unknown ID" or (kind == "npc" and "not a character" or "not a vehicle"), Theme.current.danger)
     end
 end
 
@@ -374,7 +401,7 @@ local function DrawSpawned(now)
     if used2 then v.spawnLimitVehicle = m; Config.Touch() end
 
     W.Section("Spawned by this menu", string.format("%d", #E.list))
-    if #E.list == 0 then
+    if #E.list == 0 and #E.queue == 0 then
         W.Dim("Nothing yet. Spawns disappear when you load a save; they are never written into save files.")
     else
         if W.Confirm("despawnnpcs", "Despawn all NPCs", now) then Core.Defer("Despawn", function() E.DespawnAll("npc") end) end
@@ -399,6 +426,7 @@ local function DrawSpawned(now)
                 ImGui.TableNextColumn()
                 if e.state == "live" then Theme.Text(Theme.current.accent, "here")
                 elseif e.state == "spawning" then W.Dim("spawning...")
+                elseif e.state == "dead" then Theme.Text(Theme.current.danger, "dead")
                 else W.Dim("far away") end
                 ImGui.TableNextColumn()
                 if e.kind == "npc" then
@@ -442,7 +470,7 @@ local SQUADS = {
 Spawner.SQUADS = SQUADS
 
 local function IsSquadMember(entry)
-    return entry.kind == "npc" and type(entry.opts) == "table" and entry.opts.mode == "companion"
+    return entry.kind == "npc" and entry.state ~= "dead" and type(entry.opts) == "table" and entry.opts.mode == "companion"
 end
 
 function Spawner.SquadSize()
@@ -469,8 +497,13 @@ end
 function Spawner.SquadAttack()
     Core.Defer("Squad attack", function()
         local target = E.LookedAt()
-        if not target or not E.IsNPC(target) or E.EntryFor(target) then
+        if not target or not E.IsNPC(target) then
             Core.Notify("Look at the NPC your squad should attack.", "warn")
+            return
+        end
+        local entry = E.EntryFor(target)
+        if entry and IsSquadMember(entry) then
+            Core.Notify("That is one of your own squad.", "warn")
             return
         end
         E.SetAttitude(target, "hostile")

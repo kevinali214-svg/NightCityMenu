@@ -213,7 +213,12 @@ end
 Loader.Reload("startup")
 Loader.loading = false
 
-registerHotkey("ncm_loader_reload", "Reload menu (dev)", function() Loader.RequestReload("hotkey") end)
+-- A packaged release has nothing deploying into it: no polling for new builds and no developer hotkey.
+if Loader.build.release then
+    Loader.autoReload = false
+else
+    registerHotkey("ncm_loader_reload", "Reload menu (dev)", function() Loader.RequestReload("hotkey") end)
+end
 
 registerForEvent("onInit", function()
     Loader.inited = true

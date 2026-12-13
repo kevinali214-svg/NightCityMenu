@@ -1,0 +1,731 @@
+-- Night City Menu :: Aim & ESP page (aimbot, ESP overlay, chams)
+--
+-- One tracker serves all three: a few times per second it lists the living NPCs around the player
+-- (remembered by ID, never by handle). The overlay and the aimbot then ask the game where each of
+-- them is on every frame, so what is drawn does not lag behind.
+
+local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
+local Core = require("modules/core")
+local Config = require("modules/config")
+local Features = require("modules/features")
+local Theme = require("modules/theme")
+local W = require("modules/widgets")
+local E = require("modules/entities")
+
+local Visuals = {}
+
+local MAX_TRACKED = 40      -- NPCs remembered
+local MAX_DRAWN = 25        -- NPCs drawn per frame
+local MAX_SKELETONS = 12    -- of those, how many get a skeleton (13 lookups each)
+
+local function Values() return Config.data.values end
+
+-- Cost ---------------------------------------------------------------------------------------------------
+-- What the tracker, the aimbot and the overlay really cost, measured while they run. The page shows it,
+-- and the log gets one line per switch-on, so a slow setup can be told from a guess.
+
+local clock = (type(os) == "table" and os.clock) or function() return 0 end
+local function Meter(label, window) return { label = label, window = window, sum = 0, n = 0, peak = 0, avg = nil, max = nil, logged = false } end
+local perf = { track = Meter("NPC scan", 8), aim = Meter("Aimbot", 120), esp = Meter("ESP", 120) }
+Visuals.perf = perf
+
+local function Sample(m, seconds)
+    m.sum, m.n = m.sum + seconds, m.n + 1
+    if seconds > m.peak then m.peak = seconds end
+    if m.n < m.window then return end
+    m.avg, m.max = m.sum / m.n * 1000, m.peak * 1000
+    m.sum, m.n, m.peak = 0, 0, 0
+    if not m.logged then
+        m.logged = true
+        Core.Log("info", string.format("%s cost: %.2f ms average, %.2f ms worst", m.label, m.avg, m.max))
+    end
+end
+
+local function ResetMeter(m) m.sum, m.n, m.peak, m.avg, m.max, m.logged = 0, 0, 0, nil, nil, false end
+
+-- Tracker ----------------------------------------------------------------------------------------------
+
+local tracked = {}          -- nearest first: { id, key, hostile, visible, name, health, dist }
+local names = {}            -- [key] = display name, looked up once
+local nameCount = 0
+Visuals.tracked = tracked
+
+local function Wanted()
+    local v, range = Values(), 0
+    local f = Features.byId
+    if f.aimbot.enabled then range = math.max(range, v.aimRange) end
+    if f.esp.enabled then range = math.max(range, v.espRange) end
+    if f.chams.enabled then range = math.max(range, v.chamsRange) end
+    return range
+end
+
+local function Alive(npc)
+    local dead = false
+    pcall(function() dead = npc:IsDead() == true end)
+    if not dead then pcall(function() dead = npc:IsDefeated() == true end) end
+    if not dead then pcall(function() dead = npc:IsIncapacitated() == true end) end
+    return not dead
+end
+
+local function NameOf(npc, key)
+    local name = names[key]
+    if name then return name end
+    name = "NPC"
+    pcall(function()
+        local n = npc:GetDisplayName()
+        if type(n) == "string" and n ~= "" then name = n end
+    end)
+    if nameCount > 400 then names, nameCount = {}, 0 end
+    names[key], nameCount = name, nameCount + 1
+    return name
+end
+
+local function Nearby(player, range)
+    local list
+    pcall(function() list = player:GetNPCsAroundObject(range) end)
+    if type(list) == "table" and #list > 0 then return list end
+    return E.NPCsAround(range, MAX_TRACKED * 2)
+end
+
+local function Gather()
+    for i = #tracked, 1, -1 do tracked[i] = nil end
+    local player = Core.Player()
+    local range = Wanted()
+    if not player or range <= 0 then return end
+
+    local here = player:GetWorldPosition()
+    local v = Values()
+    local checkSight = Features.byId.aimbot.enabled and v.aimVisible
+    local sps, ts = Game.GetStatPoolsSystem(), Game.GetTargetingSystem()
+    local list = Nearby(player, range)
+
+    -- Pass 1, cheap: everyone in range with their distance, nearest first. The whole list is looked at,
+    -- so enemies at the far end of it in a crowd are not missed.
+    local near = {}
+    for i = 1, math.min(#list, 400) do
+        local npc = list[i]
+        pcall(function()
+            local dist = Core.Distance(here, npc:GetWorldPosition())
+            if type(dist) == "number" and dist <= range then near[#near + 1] = { npc = npc, dist = dist } end
+        end)
+    end
+    table.sort(near, function(a, b) return a.dist < b.dist end)
+
+    -- Pass 2: the details, nearest first, until the list is full. When nothing that is switched on
+    -- shows bystanders, they do not take up places that enemies need.
+    local f = Features.byId
+    local everyone = (f.esp.enabled and v.espWho == 2) or (f.chams.enabled and v.chamsWho == 2)
+    for i = 1, math.min(#near, 160) do
+        if #tracked >= MAX_TRACKED then break end
+        local npc, dist = near[i].npc, near[i].dist
+        pcall(function()
+            if not E.IsNPC(npc) or not Alive(npc) then return end
+            local hostile = E.IsHostile(npc)
+            if not hostile and not everyone then return end
+            local id = npc:GetEntityID()
+            local key = E.Key(id)
+            local entry = { id = id, key = key, dist = dist, hostile = hostile, visible = true, health = nil,
+                            name = NameOf(npc, key) }
+            pcall(function()
+                local hp = sps:GetStatPoolValue(id, gamedataStatPoolType.Health, true)
+                if type(hp) == "number" then entry.health = Core.Clamp(hp / 100, 0, 1) end
+            end)
+            if checkSight and entry.hostile then
+                pcall(function()
+                    local seen = ts:IsVisibleTarget(player, npc)
+                    if type(seen) == "boolean" then entry.visible = seen end
+                end)
+            end
+            tracked[#tracked + 1] = entry
+        end)
+    end
+end
+
+local function Track()
+    Core.Every("visuals_track", 0.25, function()
+        local t0 = clock()
+        Core.TryQuiet("npc tracker", Gather)
+        Sample(perf.track, clock() - t0)
+    end)
+end
+
+-- Where things are ---------------------------------------------------------------------------------------
+
+local cnames = {}
+local function CN(name)
+    local c = cnames[name]
+    if c == nil then c = CName.new(name); cnames[name] = c end
+    return c
+end
+
+local function Num(n) return type(n) == "number" and n == n and n > -math.huge and n < math.huge end
+
+---World position of one of an NPC's body slots ("Head", "Chest", ...), or nil.
+local function SlotPos(slots, name)
+    local found, out = slots:GetSlotTransform(CN(name))
+    if found == false then return nil end
+    if out == nil then
+        local wt = WorldTransform.new()
+        found, out = slots:GetSlotTransform(CN(name), wt)
+        if not found then return nil end
+        out = out or wt
+    end
+    local p = out:GetWorldPosition():ToVector4()
+    local x, y, z = p.x, p.y, p.z
+    if not (Num(x) and Num(y) and Num(z)) or (x == 0 and y == 0 and z == 0) then return nil end
+    return x, y, z
+end
+
+-- The camera, read once per frame. Screen positions are worked out from it here, so they do not
+-- depend on how the game's own projection function counts.
+local cam = { ok = false }
+
+local function CameraPosition(cs, player)
+    local x, y, z
+    pcall(function()
+        local a, b = cs:GetActiveCameraWorldTransform()
+        local t = b or a
+        local p = t.position
+        x, y, z = p.x, p.y, p.z
+    end)
+    if Num(x) and Num(y) and Num(z) and not (x == 0 and y == 0 and z == 0) then return x, y, z end
+    local p = player:GetWorldPosition()
+    return p.x, p.y, p.z + 1.65
+end
+
+local function ReadCamera(player)
+    cam.ok = false
+    local cs = Game.GetCameraSystem()
+    local f, r = cs:GetActiveCameraForward(), cs:GetActiveCameraRight()
+    local fx, fy, fz, rx, ry, rz = f.x, f.y, f.z, r.x, r.y, r.z
+    if not (Num(fx) and Num(fy) and Num(fz) and Num(rx) and Num(ry) and Num(rz)) then return false end
+    cam.fx, cam.fy, cam.fz, cam.rx, cam.ry, cam.rz = fx, fy, fz, rx, ry, rz
+    cam.ux, cam.uy, cam.uz = ry * fz - rz * fy, rz * fx - rx * fz, rx * fy - ry * fx     -- up = right x forward
+    cam.x, cam.y, cam.z = CameraPosition(cs, player)
+    local fov = 51
+    pcall(function()
+        local v = cs:GetActiveCameraFOV()
+        if Num(v) and v > 1 and v < 179 then fov = v end
+    end)
+    local sw, sh = GetDisplayResolution()
+    if not (Num(sw) and Num(sh)) or sh < 1 then return false end
+    cam.sw, cam.sh = sw, sh
+    cam.scale = sh / 2 / math.tan(math.rad(fov) / 2)      -- the game's field of view is top to bottom
+    cam.ok = true
+    return true
+end
+
+---Screen position of a place in the world, or nil when it is behind the camera.
+local function Project(x, y, z)
+    local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
+    local depth = dx * cam.fx + dy * cam.fy + dz * cam.fz
+    if depth < 0.3 then return nil end
+    local sx = cam.sw / 2 + (dx * cam.rx + dy * cam.ry + dz * cam.rz) / depth * cam.scale
+    local sy = cam.sh / 2 - (dx * cam.ux + dy * cam.uy + dz * cam.uz) / depth * cam.scale
+    return sx, sy, depth
+end
+
+Visuals.Project, Visuals.camera = Project, cam
+
+-- Aimbot -------------------------------------------------------------------------------------------------
+
+local aim = { held = false, lockKey = nil, frame = 0, failures = 0, teleportTurn = false, aimState = nil, screen = nil }
+Visuals.aim = aim
+local AIM_PARTS = { "Head", "Chest" }
+
+local function IsAiming(player)
+    if aim.aimState == nil then
+        aim.aimState = 6
+        pcall(function()
+            local n = EnumInt(gamePSMUpperBodyStates.Aim)
+            if type(n) == "number" then aim.aimState = n end
+        end)
+    end
+    local ok, state = pcall(function()
+        return player:GetPlayerStateMachineBlackboard():GetInt(GetAllBlackboardDefs().PlayerStateMachine.UpperBody)
+    end)
+    return ok and state == aim.aimState
+end
+
+local function HasWeapon(player)
+    local ok, weapon = pcall(function() return player:GetActiveWeapon() end)
+    return ok and weapon ~= nil
+end
+
+---Gives the camera back: the up/down limits the aimbot narrowed are restored.
+local function Release(player)
+    aim.lockKey, aim.screen = nil, nil
+    if not aim.held then return end
+    aim.held = false
+    if not player then return end
+    pcall(function()
+        local camera = player:GetFPPCameraComponent()
+        camera.pitchMin, camera.pitchMax = aim.pitchMin or -80, aim.pitchMax or 80
+    end)
+end
+
+---Asks the game to turn the player's body (and with it the first-person view) to `yaw` degrees.
+local function QueueTurn(player, yaw)
+    local quat
+    if not pcall(function() quat = EulerAngles.new(0, 0, yaw):ToQuat() end) or quat == nil then
+        local rad = math.rad(yaw)
+        quat = Quaternion.BuildFromDirectionVector(Vector4.new(-math.sin(rad), math.cos(rad), 0, 0), Vector4.new(0, 0, 1, 0))
+    end
+    local request = AdjustTransformWithDurations.new()
+    request:SetPosition(player:GetWorldPosition())
+    request:SetSlideDuration(-1)                 -- turn only, no sliding
+    request:SetRotation(quat)
+    request:SetRotationDuration(0.01)
+    local event = PSMPostponedParameterScriptable.new()
+    event.id = CN("adjustTransform")
+    event.value = request
+    pcall(function() event.aspect = gamestateMachineParameterAspect.Temporary end)
+    player:QueueEvent(event)
+end
+
+local function TurnTo(player, x, y, z, dt, aiming)
+    local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
+    local flat = math.sqrt(dx * dx + dy * dy)
+    if flat < 0.05 then return end
+    local wantYaw, wantPitch = math.deg(math.atan2(-dx, dy)), math.deg(math.atan2(dz, flat))
+    local curYaw = math.deg(math.atan2(-cam.fx, cam.fy))
+    local curPitch = math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
+
+    -- Smoothing 0 snaps; more of it closes only part of the gap on each frame.
+    local smooth = Core.Clamp((Values().aimSmooth or 0) / 100, 0, 0.95)
+    local k = smooth <= 0 and 1 or Core.Clamp((tonumber(dt) or 0.016) * (2 + 28 * (1 - smooth)), 0.02, 1)
+    local dyaw = (wantYaw - curYaw + 180) % 360 - 180
+    local yaw, pitch = curYaw + dyaw * k, curPitch + (wantPitch - curPitch) * k
+
+    local camera = player:GetFPPCameraComponent()
+    if not aim.held then
+        local lo, hi = camera.pitchMin, camera.pitchMax
+        if not (Num(lo) and Num(hi)) or hi - lo < 1 then lo, hi = -80, 80 end
+        aim.pitchMin, aim.pitchMax, aim.held = lo, hi, true
+        pcall(function() Game.GetTargetingSystem():BreakAimSnap(player) end)
+    end
+    pitch = Core.Clamp(pitch, aim.pitchMin, aim.pitchMax)
+    camera.pitchMin, camera.pitchMax = pitch, pitch       -- the view can only be where we want it
+
+    -- The game will not let you start aiming on a frame that carries a turn request, so when the
+    -- aimbot also runs from the hip every third frame goes without one.
+    aim.frame = aim.frame + 1
+    if not aiming and aim.frame % 3 == 0 then return end
+
+    if aim.teleportTurn then
+        Game.GetTeleportationFacility():Teleport(player, player:GetWorldPosition(), EulerAngles.new(0, 0, yaw))
+    elseif pcall(QueueTurn, player, yaw) then
+        aim.failures = 0
+    else
+        aim.failures = aim.failures + 1
+        if aim.failures >= 3 then
+            aim.teleportTurn = true
+            Core.Log("warn", "Aimbot: the game refused the turn request, turning by teleport instead")
+        end
+    end
+end
+
+---The point to aim at on one NPC, or nil.
+local function AimPoint(npc, part)
+    local x, y, z
+    pcall(function() x, y, z = SlotPos(npc:GetSlotComponent(), part) end)
+    if x then return x, y, z end
+    local p = npc:GetWorldPosition()
+    return p.x, p.y, p.z + (part == "Head" and 1.65 or 1.25)
+end
+
+local function PickTarget(part, radius)
+    local v = Values()
+    local cx, cy = cam.sw / 2, cam.sh / 2
+    local best, bestScore
+    for _, entry in ipairs(tracked) do
+        if entry.hostile and entry.dist <= v.aimRange and (entry.visible or not v.aimVisible) then
+            local npc = E.Resolve(entry.id)
+            -- Cheap test first: is their body anywhere near the circle? Only then the costly lookups.
+            local close = false
+            if npc then
+                pcall(function()
+                    local p = npc:GetWorldPosition()
+                    local bx, by = Project(p.x, p.y, p.z + 1.3)
+                    if bx then
+                        local reach = radius * 1.5 + cam.sh * 0.12
+                        close = math.abs(bx - cx) <= reach and math.abs(by - cy) <= reach
+                    end
+                end)
+            end
+            if close and Alive(npc) then
+                local ok, x, y, z = pcall(AimPoint, npc, part)
+                if ok and x then
+                    local sx, sy = Project(x, y, z)
+                    if sx then
+                        local off = math.sqrt((sx - cx) ^ 2 + (sy - cy) ^ 2)
+                        local locked = entry.key == aim.lockKey
+                        -- The target already locked keeps the lock a little outside the circle.
+                        if off <= (locked and radius * 1.5 or radius) then
+                            local score = locked and off * 0.5 or off
+                            if not bestScore or score < bestScore then
+                                best, bestScore = { key = entry.key, x = x, y = y, z = z, sx = sx, sy = sy }, score
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local aimbot = Features.Define({
+    id = "aimbot", page = "visuals", group = "Aimbot",
+    name = "Aimbot",
+    desc = "Turns your view onto the nearest enemy inside the circle around your crosshair. On foot only.",
+    enable = function() aim.frame, aim.failures = 0, 0; ResetMeter(perf.aim); ResetMeter(perf.track) end,
+    disable = function(player) Release(player) end,
+    session = function() aim.held, aim.lockKey, aim.screen = false, nil, nil end,
+    update = function(player, dt)
+        Track()
+        local v = Values()
+        if Core.overlayOpen or Core.cache.inVehicle then Release(player) return end
+        local aiming = IsAiming(player)
+        if not (aiming or (v.aimMode == 2 and HasWeapon(player))) then Release(player) return end
+        -- Whatever goes wrong from here on, the view is handed back: it must never stay pinned.
+        local t0 = clock()
+        local okCam, read = pcall(ReadCamera, player)
+        if not (okCam and read) then Release(player) return end
+
+        local okPick, target = pcall(PickTarget, AIM_PARTS[v.aimPart] or "Head", cam.sh * v.aimArea / 100)
+        if not (okPick and target) then Release(player); Sample(perf.aim, clock() - t0) return end
+        aim.lockKey, aim.screen = target.key, target
+        local okTurn, err = pcall(TurnTo, player, target.x, target.y, target.z, dt, aiming)
+        if not okTurn then
+            Release(player)
+            Core.LogOnce("aimbot turn: " .. tostring(err))
+        end
+        Sample(perf.aim, clock() - t0)
+    end,
+})
+
+-- ESP overlay ----------------------------------------------------------------------------------------------
+
+local RED, BLUE, BLACK, WHITE = { 1, 0.27, 0.27 }, { 0.35, 0.85, 1 }, { 0, 0, 0 }, { 1, 1, 1 }
+
+-- Body slots the game gives every humanoid, and the lines between them.
+local JOINTS = { "Head", "Chest", "Hips", "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand",
+                 "LegLeft", "LeftFoot", "LegRight", "RightFoot" }
+local BONES = {
+    { "Head", "Chest" }, { "Chest", "Hips" },
+    { "Chest", "LeftArm" }, { "LeftArm", "LeftForeArm" }, { "LeftForeArm", "LeftHand" },
+    { "Chest", "RightArm" }, { "RightArm", "RightForeArm" }, { "RightForeArm", "RightHand" },
+    { "Hips", "LegLeft" }, { "LegLeft", "LeftFoot" }, { "Hips", "LegRight" }, { "LegRight", "RightFoot" },
+}
+Visuals.JOINTS, Visuals.BONES = JOINTS, BONES
+
+local function Line(dl, x1, y1, x2, y2, col, thickness)
+    ImGui.ImDrawListAddLine(dl, x1, y1, x2, y2, col, thickness or 1)
+end
+
+local function Text(dl, x, y, col, shadow, text)
+    ImGui.ImDrawListAddText(dl, x + 1, y + 1, shadow, text)
+    ImGui.ImDrawListAddText(dl, x, y, col, text)
+end
+
+local jointX, jointY = {}, {}
+
+---`headX, headY` is where the head already is on screen (looked up for the box), so it is not asked for again.
+local function DrawSkeleton(dl, slots, col, headX, headY)
+    for _, name in ipairs(JOINTS) do
+        jointX[name] = nil
+        if name == "Head" and headX then
+            jointX[name], jointY[name] = headX, headY
+        else
+            local ok, x, y, z = pcall(SlotPos, slots, name)
+            if ok and x then
+                local sx, sy = Project(x, y, z)
+                if sx then jointX[name], jointY[name] = sx, sy end
+            end
+        end
+    end
+    for _, bone in ipairs(BONES) do
+        local a, b = bone[1], bone[2]
+        if jointX[a] and jointX[b] then Line(dl, jointX[a], jointY[a], jointX[b], jointY[b], col, 1.5) end
+    end
+end
+
+---Draws one NPC. Returns true when they were on screen, and whether a skeleton was drawn for them.
+local function DrawNpc(dl, npc, entry, v, skeleton)
+    local feet = npc:GetWorldPosition()
+    local fx, fy, fz = feet.x, feet.y, feet.z
+    local color = entry.hostile and RED or BLUE
+
+    -- Cheap test first: someone behind the camera or well off the screen costs no body lookups at all.
+    local bx, by, depth = Project(fx, fy, fz)
+    if not bx then return false end
+    local tall = cam.scale * 2 / depth                     -- about two metres, in pixels
+    if bx < -tall or bx > cam.sw + tall or by < -tall or by > cam.sh + tall * 1.2 then
+        if v.espLines then Line(dl, cam.sw / 2, cam.sh, bx, by, Theme.U32(color, 0.6), 1) end
+        return false
+    end
+
+    local slots, hx, hy, hz
+    pcall(function()
+        slots = npc:GetSlotComponent()
+        hx, hy, hz = SlotPos(slots, "Head")
+    end)
+    if not hx then hx, hy, hz = fx, fy, fz + 1.7 end
+
+    local tx, ty = Project(hx, hy, hz + 0.2)
+    if not tx then return false end
+    local h = by - ty
+    if h < 3 then return false end
+    local w = h * 0.45
+    local cx = (bx + tx) / 2
+    local x1, x2 = cx - w / 2, cx + w / 2
+
+    local col, shadow = Theme.U32(color), Theme.U32(BLACK, 0.8)
+    local headX, headY = Project(hx, hy, hz)
+    -- Far away a skeleton is a few pixels of noise: the box says as much for a fraction of the cost.
+    local bones = skeleton and slots and h >= 24 and ImGui.ImDrawListAddLine ~= nil
+
+    if v.espLines then Line(dl, cam.sw / 2, cam.sh, bx, by, Theme.U32(color, 0.6), 1) end
+    if v.espBoxes then
+        W.Rect(dl, x1 - 1, ty - 1, x2 + 1, by + 1, shadow)
+        W.Rect(dl, x1, ty, x2, by, col)
+    end
+    if v.espHealth and entry.health then
+        local barX = x1 - 6
+        W.RectFilled(dl, barX - 1, ty - 1, barX + 3, by + 1, shadow)
+        local hp = entry.health
+        W.RectFilled(dl, barX, by - h * hp, barX + 2, by, Theme.U32({ 1 - hp, hp, 0.15 }))
+    end
+    if bones then DrawSkeleton(dl, slots, Theme.U32(WHITE, 0.9), headX, headY) end
+    if v.espHead and headX and ImGui.ImDrawListAddCircle then
+        ImGui.ImDrawListAddCircle(dl, headX, headY, math.max(2, h * 0.06), col, 12)
+    end
+    if v.espNames or v.espDistance then
+        local label = v.espNames and entry.name or ""
+        if v.espDistance then label = (label ~= "" and (label .. "  ") or "") .. string.format("%.0f m", entry.dist) end
+        local tw = 0
+        pcall(function() tw = ImGui.CalcTextSize(label) end)
+        if type(tw) ~= "number" then tw = 0 end
+        Text(dl, cx - tw / 2, ty - 18, col, shadow, label)
+    end
+    return true, bones
+end
+
+local OVERLAY_FLAGS
+local function OverlayFlags()
+    if not OVERLAY_FLAGS then
+        local f = ImGuiWindowFlags
+        OVERLAY_FLAGS = f.NoDecoration + f.NoInputs + f.NoBackground + f.NoSavedSettings + f.NoFocusOnAppearing + f.NoNav
+            + f.NoBringToFrontOnFocus + f.NoMove
+    end
+    return OVERLAY_FLAGS
+end
+
+local esp = Features.Define({
+    id = "esp", page = "visuals", group = "ESP",
+    name = "ESP",
+    desc = "Draws NPCs on your screen through walls: boxes, skeletons, names, distance, health and lines to them.",
+    enable = function()
+        ResetMeter(perf.esp); ResetMeter(perf.track)
+        if not (W.hasDrawList and ImGui.ImDrawListAddText) then
+            Core.Notify("ESP needs a newer Cyber Engine Tweaks: this one cannot draw on the screen.", "warn")
+            Core.Defer("esp off", function() Features.Set("esp", false, true) end)
+        end
+    end,
+    update = function() Track() end,
+})
+
+---Called on every frame from onDraw.
+function Visuals.DrawOverlay()
+    local v = Values()
+    local circle = aimbot.enabled and v.aimCircle
+    if not (esp.enabled or circle) or not Core.InGame() or not W.hasDrawList then return end
+    if Core.cache.paused then return end      -- not over the pause menu, map or inventory
+    local player = Core.Player()
+    if not player then return end
+    local ok, read = pcall(ReadCamera, player)
+    if not (ok and read) then return end
+
+    ImGui.SetNextWindowPos(0, 0)
+    ImGui.SetNextWindowSize(cam.sw, cam.sh)
+    ImGui.SetNextWindowBgAlpha(0)
+    if ImGui.Begin("##ncm_esp", OverlayFlags()) then
+        local dl = ImGui.GetWindowDrawList()
+        if esp.enabled then
+            local t0 = clock()
+            -- Only NPCs really on screen use up the limits, so the ones behind you cost nobody a box.
+            local drawn, skeletons = 0, 0
+            for _, entry in ipairs(tracked) do
+                if drawn >= MAX_DRAWN then break end
+                if entry.dist <= v.espRange and (v.espWho == 2 or entry.hostile) then
+                    local npc = E.Resolve(entry.id)
+                    if npc then
+                        local fine, shown, bones = pcall(DrawNpc, dl, npc, entry, v, v.espSkeleton and skeletons < MAX_SKELETONS)
+                        if not fine then
+                            Core.LogOnce("esp: " .. tostring(shown))
+                        elseif shown then
+                            drawn = drawn + 1
+                            if bones then skeletons = skeletons + 1 end
+                        end
+                    end
+                end
+            end
+            Sample(perf.esp, clock() - t0)
+        end
+        if circle and not Core.cache.inVehicle and ImGui.ImDrawListAddCircle then
+            local locked = aim.screen ~= nil
+            ImGui.ImDrawListAddCircle(dl, cam.sw / 2, cam.sh / 2, cam.sh * v.aimArea / 100,
+                Theme.U32(locked and RED or WHITE, locked and 0.8 or 0.35), 64)
+        end
+    end
+    ImGui.End()
+end
+
+-- Chams: the game's own highlight, forced on and shown through walls ----------------------------------------
+
+local CHAMS_SOURCE = "NightCityMenuChams"
+Visuals.CHAM_STYLES = {
+    { "By attitude" }, { "Hostile", "HOSTILE" }, { "Friendly", "FRIENDLY" }, { "Neutral", "NEUTRAL" }, { "Quest", "QUEST" },
+    { "Item", "ITEM" }, { "Hackable", "HACKABLE" }, { "Weak spot", "WEAKSPOT" }, { "Distraction", "DISTRACTION" },
+}
+local chammed, chamFailures = {}, 0     -- [key] = { id, kind }
+
+local function Highlight(npc, kind, on)
+    local data = FocusForcedHighlightData.new()
+    data.sourceID = Core.Player():GetEntityID()
+    data.sourceName = CN(CHAMS_SOURCE)
+    data.highlightType = EFocusForcedHighlightType[kind]
+    pcall(function() data.outlineType = EFocusOutlineType[kind] end)
+    pcall(function() data.priority = EPriority.Absolute end)
+    pcall(function() data.isRevealed = true end)
+    local event = ForceVisionApperanceEvent.new()
+    event.forcedHighlight = data
+    event.apply = on
+    npc:QueueEvent(event)
+end
+
+local function ClearChams()
+    for key, c in pairs(chammed) do
+        local npc = E.Resolve(c.id)
+        if npc then pcall(Highlight, npc, c.kind, false) end
+        chammed[key] = nil
+    end
+end
+
+Features.Define({
+    id = "chams", page = "visuals", group = "Chams",
+    name = "Chams",
+    desc = "Fills nearby NPCs with the game's own highlight colour and keeps it visible through walls.",
+    enable = function() chamFailures = 0 end,
+    disable = ClearChams,
+    session = function() chammed = {} end,
+    tick = 0.5,
+    update = function()
+        Track()
+        local v = Values()
+        local style = Visuals.CHAM_STYLES[v.chamsStyle] or Visuals.CHAM_STYLES[1]
+        local keep = {}
+        for _, entry in ipairs(tracked) do
+            if entry.dist <= v.chamsRange and (v.chamsWho == 2 or entry.hostile) then
+                local kind = style[2] or (entry.hostile and "HOSTILE" or "NEUTRAL")
+                keep[entry.key] = true
+                local had = chammed[entry.key]
+                if not had or had.kind ~= kind then
+                    local npc = E.Resolve(entry.id)
+                    if npc then
+                        if had then pcall(Highlight, npc, had.kind, false) end
+                        local ok, err = pcall(Highlight, npc, kind, true)
+                        if ok then
+                            chammed[entry.key], chamFailures = { id = entry.id, kind = kind }, 0
+                        else
+                            chamFailures = chamFailures + 1
+                            Core.LogOnce("chams: " .. tostring(err))
+                        end
+                    end
+                end
+            end
+        end
+        for key, c in pairs(chammed) do
+            if not keep[key] then
+                local npc = E.Resolve(c.id)
+                if npc then pcall(Highlight, npc, c.kind, false) end
+                chammed[key] = nil
+            end
+        end
+        if chamFailures >= 3 then
+            chamFailures = 0
+            Features.Set("chams", false, true)
+            Core.Notify("Chams switched off: forcing a highlight does not work in this game version.", "error")
+        end
+    end,
+})
+
+-- Controls shown under each toggle ---------------------------------------------------------------------------
+
+local function Check(label, key)
+    local v = Values()
+    local value, pressed = ImGui.Checkbox(label, v[key] == true)
+    if pressed then v[key] = value == true; Config.Touch() end
+end
+
+local function Slider(label, key, min, max, fmt)
+    local v = Values()
+    ImGui.SetNextItemWidth(220)
+    local value, used = ImGui.SliderInt(label, v[key], min, max, fmt)
+    if used and type(value) == "number" then v[key] = value; Config.Touch() end
+end
+
+local function Combo(label, key, items)
+    local v = Values()
+    ImGui.SetNextItemWidth(220)
+    local index, changed = ImGui.Combo(label, (v[key] or 1) - 1, items, #items)
+    if changed and type(index) == "number" then v[key] = index + 1; Config.Touch() end
+end
+
+local function Cost(...)
+    local parts = {}
+    for _, m in ipairs({ ... }) do
+        if m.avg then parts[#parts + 1] = string.format("%s %.2f ms (worst %.2f)", m.label, m.avg, m.max) end
+    end
+    if #parts > 0 then W.Dim("Cost: " .. table.concat(parts, "  ·  ")) end
+end
+
+aimbot.draw = function()
+    Combo("When##aim", "aimMode", { "While aiming down sights", "Whenever a weapon is out" })
+    Combo("Aim at##aim", "aimPart", AIM_PARTS)
+    Slider("Circle##aim", "aimArea", 3, 50, "%d%% of screen height")
+    Slider("Range##aim", "aimRange", 10, 150, "%d m")
+    Slider("Smoothing##aim", "aimSmooth", 0, 95, "%d%%")
+    Check("Only enemies in sight##aim", "aimVisible")
+    Check("Show the circle##aim", "aimCircle")
+    W.Help("Only NPCs hostile to you are targeted. Smoothing 0 snaps straight onto the target; higher values glide. Pair it with No spread / recoil on the Combat page.")
+    Cost(perf.aim, perf.track)
+end
+
+esp.draw = function()
+    Combo("Show##esp", "espWho", { "Enemies only", "Everyone" })
+    Slider("Range##esp", "espRange", 10, 150, "%d m")
+    -- Two to a row, so nothing is cut off in a narrow card or at a large text size.
+    local half = math.max(120, (ImGui.GetContentRegionAvail() or 240) * 0.5)
+    for i, c in ipairs({ { "Boxes##esp", "espBoxes" }, { "Skeletons##esp", "espSkeleton" }, { "Head dot##esp", "espHead" },
+                         { "Names##esp", "espNames" }, { "Distance##esp", "espDistance" }, { "Health bars##esp", "espHealth" },
+                         { "Snaplines##esp", "espLines" } }) do
+        if i % 2 == 0 then ImGui.SameLine(half) end
+        Check(c[1], c[2])
+    end
+    W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
+    Cost(perf.esp, perf.track)
+    W.Help("Cost is per frame for ESP and the aimbot, and per scan (four a second) for the NPC scan. A frame at 60 FPS has 16.7 ms. Skeletons cost the most: switch them off first if this is high.")
+end
+
+Features.byId.chams.draw = function()
+    local labels = {}
+    for i, s in ipairs(Visuals.CHAM_STYLES) do labels[i] = s[1] end
+    Combo("Colour##chams", "chamsStyle", labels)
+    Combo("Show##chams", "chamsWho", { "Enemies only", "Everyone" })
+    Slider("Range##chams", "chamsRange", 10, 100, "%d m")
+    W.Help("The colours are the game's own highlight kinds. By attitude uses the hostile colour for enemies and the neutral one for everyone else.")
+end
+
+return Visuals

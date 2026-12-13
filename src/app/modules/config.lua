@@ -3,20 +3,25 @@
 
 local Config = {}
 local FILE = "config.json"
+local BACKUP = "config.bak.json"       -- the file as it was before the last save
+local TEMP = "config.tmp.json"         -- a save is written here first, then moved into place
 
 local function Defaults()
     return {
-        schema = 2,
+        schema = 3,
         settings = {
-            theme = 5,              -- index into Theme.palettes (5 = Midnight Blue)
+            theme = 8,              -- index into Theme.palettes (8 = Edgerunner)
+            effects = true,         -- gradients, glow and animation
+            opacity = 0.97,         -- main window background
             compactRows = true,     -- toggles on one line; descriptions as tooltips
             fontScale = 1.0,
             toasts = true,
             hudWarnings = false,    -- also show the game's own on-screen warning text
             hud = true,             -- show active-features HUD when the overlay is closed
-            hudCorner = 0,          -- 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+            hudInfo = false,        -- position, heading, clock and vehicle speed on the HUD
+            hudCorner = 0,         -- 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
             rememberFeatures = true,-- re-enable toggles after a save is loaded / game restart
-            lastPage = "player",
+            lastPage = "home",
         },
         features = {},              -- [featureId] = true
         values = {                  -- per-feature sliders etc.
@@ -43,6 +48,36 @@ local function Defaults()
             bulletEffect = 1,       -- index into the bullet effect list
             timeLapse = 10,         -- game minutes per real second
             auraRadius = 10,        -- metres, kill / freeze aura
+            xpMultiplier = 3.0,     -- XP and street cred gained
+            radioStation = 1,       -- index into the vehicle radio station list
+            factName = "",          -- quest fact last looked up
+            factValue = 1,
+            bonusHealth = 500,
+            bonusArmor = 500,
+            bonusRam = 10,
+            aimMode = 1,            -- aimbot: 1 while aiming, 2 whenever a weapon is out
+            aimPart = 1,            -- 1 head, 2 chest
+            aimArea = 12,           -- circle radius, % of screen height
+            aimRange = 60,
+            aimSmooth = 0,          -- 0 snaps, up to 95
+            aimVisible = true,
+            aimCircle = true,
+            espWho = 1,             -- 1 enemies only, 2 everyone
+            espRange = 80,
+            espBoxes = true,
+            espSkeleton = true,
+            espHead = false,
+            espNames = true,
+            espDistance = true,
+            espHealth = true,
+            espLines = false,
+            chamsStyle = 1,
+            chamsWho = 1,
+            chamsRange = 50,
+            lootKind = 1,           -- loot spawner: index into the kind list
+            lootRarity = 1,
+            lootTier = 1,           -- 1 as found, 2..6 tier 1..5, 7 tier 5+, 8 tier 5++
+            lootCount = 5,
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true
@@ -65,32 +100,130 @@ local function Merge(into, defaults)
     return into
 end
 
-function Config.Load()
-    local data = nil
-    local f = io.open(FILE, "r")
-    if f then
-        local text = f:read("*a")
-        f:close()
-        local ok, decoded = pcall(json.decode, text)
-        if ok and type(decoded) == "table" then data = decoded end
+-- Allowed ranges for values that would misbehave outside them (a hand-edited config.json).
+local RANGES = {
+    settings = { theme = { 1, 99 }, opacity = { 0.3, 1 }, fontScale = { 0.8, 1.5 }, hudCorner = { 0, 3 } },
+    values = {
+        damageMultiplier = { 1, 1000 }, timeScale = { 0.01, 1 }, jumpMultiplier = { 1, 50 }, speedMultiplier = { 1, 50 },
+        flySpeed = { 1, 500 }, fireRate = { 1, 100 }, extraProjectiles = { 1, 100 }, magMultiplier = { 1, 100 },
+        xpMultiplier = { 1, 100 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
+        aimSmooth = { 0, 95 }, aimArea = { 1, 100 }, blinkDistance = { 1, 500 },
+    },
+}
+local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true }
+
+---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
+local function Sanitize(data, defaults)
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned" }) do
+        if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
-    Config.data = Merge(data or {}, Defaults())
+    for _, section in ipairs({ "settings", "values" }) do
+        local into, def = data[section], defaults[section]
+        for k, v in pairs(def) do
+            if type(into[k]) ~= type(v) then into[k] = v end
+            local range = RANGES[section][k]
+            if range and type(into[k]) == "number" then
+                local n = into[k]
+                if n ~= n then n = v end                        -- NaN
+                if WHOLE[k] then n = math.floor(n + 0.5) end
+                into[k] = math.max(range[1], math.min(range[2], n))
+            end
+        end
+    end
+    -- Saved locations: anything without usable coordinates is dropped, a missing name is filled in.
+    local kept = {}
+    for _, loc in ipairs(data.locations) do
+        if type(loc) == "table" and type(loc.x) == "number" and type(loc.y) == "number" and type(loc.z) == "number" then
+            if type(loc.name) ~= "string" or loc.name == "" then loc.name = "Location " .. (#kept + 1) end
+            if type(loc.yaw) ~= "number" then loc.yaw = 0 end
+            kept[#kept + 1] = loc
+        end
+    end
+    data.locations = kept
+    return data
+end
+
+---@return table? data, string? text  the decoded file, or nil and whatever text it held
+local function ReadFile(path)
+    local f = io.open(path, "r")
+    if not f then return nil, nil end
+    local text = f:read("*a")
+    f:close()
+    local ok, decoded = pcall(json.decode, text)
+    if ok and type(decoded) == "table" then return decoded, text end
+    return nil, text
+end
+
+function Config.Load()
+    Config.loadError = nil
+    local data, text = ReadFile(FILE)
+    if not data then
+        local broken = type(text) == "string" and text:match("%S") ~= nil
+        local kept = false
+        if broken then
+            -- Unreadable (hand-edit gone wrong, or a write cut short): keep a copy before it is replaced.
+            kept = pcall(function()
+                local b = assert(io.open("config.bad.json", "w"))
+                b:write(text)
+                b:close()
+            end)
+        end
+        -- The copy from before the last save is the next best thing, also when a save was interrupted
+        -- between moving the old file away and the new one into place.
+        data = ReadFile(BACKUP)
+        if data then
+            if broken then
+                Config.loadError = "config.json could not be read, so the menu went back to the copy from before your last change."
+                    .. (kept and " The unreadable file was kept as config.bad.json." or "")
+            end
+            Config.dirty = true
+        elseif broken then
+            Config.loadError = "config.json could not be read, so the menu started with default settings."
+                .. (kept and " Your old file was kept as config.bad.json." or "")
+        end
+    end
+    Config.data = Sanitize(Merge(data or {}, Defaults()), Defaults())
     -- Schema 2: the card layout arrived with its own themes; move existing installs onto the new default once.
     if (tonumber(Config.data.schema) or 1) < 2 then
         Config.data.schema = 2
         Config.data.settings.theme = 5
         Config.dirty = true
     end
+    -- Schema 3: the version 2 look. Existing installs move to its theme and open on the new Home page once.
+    if (tonumber(Config.data.schema) or 1) < 3 then
+        Config.data.schema = 3
+        Config.data.settings.theme = 8
+        Config.data.settings.lastPage = "home"
+        Config.dirty = true
+    end
     return Config.data
 end
 
+local function WriteFile(path, text)
+    local f = io.open(path, "w")
+    if not f then return false end
+    local ok = pcall(function() f:write(text) end)
+    f:close()
+    return ok
+end
+
+---Writes the config so that a crash or power cut in the middle cannot leave a half-written file: the
+---new text goes to a temporary file, the current file becomes the backup, and the new one takes its place.
 function Config.Save()
     local ok, text = pcall(json.encode, Config.data)
-    if not ok then return false end
-    local f = io.open(FILE, "w")
-    if not f then return false end
-    f:write(text)
-    f:close()
+    if not ok or type(text) ~= "string" then return false end
+
+    local moved = false
+    if type(os) == "table" and os.rename and os.remove and WriteFile(TEMP, text) then
+        moved = pcall(function()
+            os.remove(BACKUP)
+            os.rename(FILE, BACKUP)                 -- fails on a first save, when there is no file yet
+            assert(os.rename(TEMP, FILE))
+        end)
+        if not moved then pcall(os.remove, TEMP) end
+    end
+    if not moved and not WriteFile(FILE, text) then return false end   -- no rename here: write it directly
+
     Config.dirty = false
     return true
 end
@@ -100,8 +233,13 @@ function Config.Touch()
     Config.dirty = true
 end
 
+---Puts settings, sliders and toggles back to their defaults. Saved locations, favourites, snippets, weapon
+---builds and pinned toggles are kept. The table itself stays the same one, so nothing holds a stale copy.
 function Config.Reset()
-    Config.data = Defaults()
+    local defaults = Defaults()
+    for _, key in ipairs({ "schema", "settings", "values", "features" }) do
+        Config.data[key] = defaults[key]
+    end
     Config.Save()
     return Config.data
 end

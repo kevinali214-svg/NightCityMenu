@@ -20,7 +20,8 @@ local Console = {
 
 local MAX_OUTPUT = 300
 local MAX_CODE = 8192
-local MAX_STEPS = 1e8     -- instruction budget before a script is stopped (where the guard exists)
+local MAX_SECONDS = 3     -- how long a script may run before it is stopped (where the guard exists)
+local CHECK_EVERY = 1e4   -- instructions between looks at the clock
 
 local EXAMPLES = {
     { "Where am I?", 'local p = player():GetWorldPosition()\nreturn string.format("%.1f, %.1f, %.1f", p.x, p.y, p.z)' },
@@ -98,7 +99,10 @@ function Console.Execute(code)
         local okGlobal, value = pcall(function() return (_G or {})[prefix] end)
         local isLuaValue = okGlobal and value ~= nil
         local okRecord, found = pcall(function() return TweakDB:GetRecord(record) end)
-        if not isLuaValue and okRecord and found ~= nil then
+        -- Only for things that can be spawned: "Items.money" and the like are left to Lua.
+        local low = string.lower(prefix)
+        local spawnable = low == "character" or low == "vehicle"
+        if spawnable and not isLuaValue and okRecord and found ~= nil then
             local kind = string.lower(prefix):find("vehicle", 1, true) and "vehicle" or "npc"
             if E.Request(kind, record, record, {}, 1) then
                 emit("out", "Spawning " .. record .. "  (same as: spawn(\"" .. record .. "\"" .. (kind == "vehicle" and ", 1, \"vehicle\"" or "") .. "))")
@@ -121,7 +125,25 @@ function Console.Execute(code)
     if guarded then
         -- Count hooks only fire in interpreted code, so the script is kept out of the JIT.
         if jit and jit.off then pcall(jit.off, fn, true) end
-        debug.sethook(function() error("stopped: the script ran too long (endless loop?)", 2) end, "", MAX_STEPS)
+        -- A time limit rather than a step count: a loop of slow game calls is caught as quickly as a
+        -- tight one. Once over the limit, every further step of the script fails, so a script that
+        -- catches the error and carries on looping is still stopped.
+        local deadline = (os.clock and os.clock() or 0) + MAX_SECONDS
+        local tripped = false
+        local hook
+        hook = function()
+            if not tripped then
+                if not os.clock or os.clock() < deadline then return end
+                tripped = true
+                debug.sethook(hook, "", 1)
+            end
+            -- Only the script itself is interrupted, never the menu's own code around it.
+            -- (Level 2 is the function that was running when the hook fired. No pcall here: it would add a level.)
+            local info = debug.getinfo(2, "S")
+            if info and info.source ~= "=console" then return end
+            error("stopped: the script ran too long (more than " .. MAX_SECONDS .. " seconds; endless loop?)", 2)
+        end
+        debug.sethook(hook, "", CHECK_EVERY)
     end
     local started = os.clock and os.clock() or 0
     local n, results = pack(pcall(fn, unpack(shortcuts)))
@@ -223,7 +245,10 @@ local function DrawSnippets(now)
     local name, changed = ImGui.InputTextWithHint("##snipname", "Name for the code above...", Console.snippetName, 48)
     if changed and type(name) == "string" then Console.snippetName = name end
     ImGui.SameLine()
-    local canSave = Console.snippetName ~= "" and Console.code:gsub("%s", "") ~= "" and #list < 30
+    local replaces = false
+    for _, s in ipairs(list) do if s.name == Console.snippetName then replaces = true end end
+    local full = #list >= 30 and not replaces
+    local canSave = Console.snippetName ~= "" and Console.code:gsub("%s", "") ~= "" and not full
     W.BeginDisabled(not canSave)
     if W.Button("Save") then
         for i = #list, 1, -1 do

@@ -2,7 +2,7 @@
 -- Shared state, safe-call wrapper, logging, toasts, timers and player helpers.
 
 local Core = {
-    version = "1.0.0",
+    version = "2.0.0",
     overlayOpen = false,
     time = 0,                 -- seconds since the mod loaded (advanced in onUpdate)
     sessionKey = nil,         -- changes every time a save is loaded
@@ -21,8 +21,28 @@ local Core = {
 
 local MAX_LOG = 200
 
+-- live.log is appended to for as long as the mod is installed: start it afresh once it gets big,
+-- keeping the previous one as live.old.log.
+pcall(function()
+    local f = io.open("live.log", "r")
+    if not f then return end
+    local size = f:seek("end")
+    if type(size) == "number" and size > 512 * 1024 then
+        f:seek("set", 0)
+        local text = f:read("*a")
+        f:close()
+        local old = io.open("live.old.log", "w")
+        if old then old:write(text) old:close() end
+        local fresh = io.open("live.log", "w")
+        if fresh then fresh:close() end
+    else
+        f:close()
+    end
+end)
+
 ---@param kind "info"|"ok"|"warn"|"error"
 function Core.Log(kind, text)
+    text = tostring(text)
     table.insert(Core.log, { t = os.date("%H:%M:%S"), kind = kind, text = text })
     if #Core.log > MAX_LOG then table.remove(Core.log, 1) end
     -- CET buffers its own log file until the game exits; this one is readable while playing.
@@ -195,7 +215,17 @@ function Core.RefreshCache()
         c.pos = { x = p.x, y = p.y, z = p.z }
         c.yaw = player:GetWorldYaw()
     end)
-    pcall(function() c.inVehicle = player:GetMountedVehicle() ~= nil end)
+    c.paused = false
+    pcall(function() c.paused = Game.GetTimeSystem():IsPausedState() == true end)
+    c.speed = nil
+    pcall(function()
+        local vehicle = player:GetMountedVehicle()
+        c.inVehicle = vehicle ~= nil
+        if vehicle then
+            local speed = vehicle:GetCurrentSpeed()
+            if type(speed) == "number" then c.speed = math.abs(speed) end
+        end
+    end)
     pcall(function()
         c.heat = Game.GetScriptableSystemsContainer():Get("PreventionSystem"):GetHeatStageAsInt()
     end)

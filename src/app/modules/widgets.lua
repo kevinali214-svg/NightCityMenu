@@ -2,6 +2,7 @@
 -- Reusable, themed ImGui building blocks.
 
 local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
+local Config = require("modules/config")
 local Theme = require("modules/theme")
 
 local W = {}
@@ -30,6 +31,83 @@ function W.Rect(dl, x1, y1, x2, y2, col, rounding)
         roundedLine = false
     end
     ImGui.ImDrawListAddRect(dl, x1, y1, x2, y2, col)
+end
+
+-- Optional draw-list calls (gradients, lines): each is tried once, and never again if CET refuses it.
+local caps = {}
+local function Draw(name, ...)
+    local state = caps[name]
+    if state == false then return false end
+    local fn = ImGui[name]
+    if not fn then caps[name] = false return false end
+    if state then fn(...) return true end
+    local ok = pcall(fn, ...)
+    caps[name] = ok
+    return ok
+end
+W.Draw = Draw
+
+---Seconds on a clock that keeps running while the game is paused (for animation).
+local hasClock = type(os) == "table" and type(os.clock) == "function"
+function W.Now()
+    if hasClock then return os.clock() end
+    return require("modules/core").time
+end
+
+---Rectangle fading from colour c1 on the left to c2 on the right (colours from Theme.U32).
+function W.GradientH(dl, x1, y1, x2, y2, c1, c2)
+    if not Draw("ImDrawListAddRectFilledMultiColor", dl, x1, y1, x2, y2, c1, c2, c2, c1) then
+        ImGui.ImDrawListAddRectFilled(dl, x1, y1, x1 + (x2 - x1) * 0.5, y2, c1)
+    end
+end
+
+---Rectangle fading from c1 at the top to c2 at the bottom. Nothing is drawn when CET cannot fade.
+function W.GradientV(dl, x1, y1, x2, y2, c1, c2)
+    Draw("ImDrawListAddRectFilledMultiColor", dl, x1, y1, x2, y2, c1, c1, c2, c2)
+end
+
+---Corner marks, HUD style. `corners` picks which: any of "tl", "tr", "bl", "br" (default all four).
+function W.Brackets(dl, x1, y1, x2, y2, col, len, corners)
+    len = len or 10
+    local function mark(cx, cy, dx, dy)
+        local hx1, hx2 = math.min(cx, cx + dx * len), math.max(cx, cx + dx * len)
+        local vy1, vy2 = math.min(cy, cy + dy * len), math.max(cy, cy + dy * len)
+        ImGui.ImDrawListAddRectFilled(dl, hx1, cy - (dy < 0 and 1 or 0), hx2, cy + (dy < 0 and 0 or 1), col)
+        ImGui.ImDrawListAddRectFilled(dl, cx - (dx < 0 and 1 or 0), vy1, cx + (dx < 0 and 0 or 1), vy2, col)
+    end
+    if not corners or corners:find("tl", 1, true) then mark(x1, y1, 1, 1) end
+    if not corners or corners:find("tr", 1, true) then mark(x2, y1, -1, 1) end
+    if not corners or corners:find("bl", 1, true) then mark(x1, y2, 1, -1) end
+    if not corners or corners:find("br", 1, true) then mark(x2, y2, -1, -1) end
+end
+
+-- Icons: Cyber Engine Tweaks ships the Material Design icon font and a table of its glyphs.
+local glyphs = type(IconGlyphs) == "table" and IconGlyphs or nil
+W.hasIcons = glyphs ~= nil
+
+---The glyph for an icon name ("Home", "Pistol", ...), or nil when this CET has no icon font.
+function W.Icon(name)
+    if not glyphs or not name then return nil end
+    local g = glyphs[name]
+    if type(g) == "string" and g ~= "" then return g end
+    return nil
+end
+
+---"<icon>  text" when the icon exists, otherwise just the text.
+function W.Label(icon, text)
+    local g = W.Icon(icon)
+    if g then return g .. "  " .. text end
+    return text
+end
+
+---Outlines the last item while the mouse is over it.
+local function HoverGlow(color)
+    if not (hasDrawList and Theme.effects and ImGui.GetItemRectMin and ImGui.GetItemRectMax) then return end
+    if not ImGui.IsItemHovered() then return end
+    local x1, y1 = ImGui.GetItemRectMin()
+    local x2, y2 = ImGui.GetItemRectMax()
+    if type(x1) ~= "number" or type(y1) ~= "number" or type(x2) ~= "number" or type(y2) ~= "number" then return end
+    W.Rect(ImGui.GetWindowDrawList(), x1, y1, x2, y2, Theme.U32(color, 0.8), 4)
 end
 
 function W.LineHeight()
@@ -98,6 +176,9 @@ function W.Switch(id, value)
     local dl = ImGui.GetWindowDrawList()
     local top = y + (fh - h) / 2
     local track = mix(p.raised, p.accent, t)
+    if Theme.effects and t > 0.05 then
+        W.RectFilled(dl, x - 2, top - 2, x + w + 2, top + h + 2, Theme.U32(p.accent, 0.20 * t), h / 2 + 2)
+    end
     W.RectFilled(dl, x, top, x + w, top + h, Theme.U32(track, hovered and 1 or 0.9), h / 2)
     if hovered or t < 1 then
         W.Rect(dl, x, top, x + w, top + h, Theme.U32(hovered and p.accent or p.dim, hovered and 0.8 or 0.35 * (1 - t)), h / 2)
@@ -117,7 +198,7 @@ local layout = { card = nil, grid = nil, heights = {}, scope = "", n = 0 }
 
 ---Called once per frame before a page is drawn. `scope` keeps card heights apart per page.
 function W.BeginFrame(scope)
-    layout.scope, layout.n = tostring(scope), 0
+    layout.scope, layout.n, layout.seen = tostring(scope), 0, {}
 end
 
 function W.EndCard()
@@ -134,14 +215,29 @@ function W.BeginCard(title, subtitle)
     W.EndCard()
     local p = Theme.current
     layout.n = layout.n + 1
-    local key = layout.scope .. "/" .. tostring(title) .. "/" .. layout.n
+    -- Keyed by title (plus a count for repeated titles), so a card that appears or disappears above
+    -- does not make the ones below lose their remembered height for a frame.
+    local base = layout.scope .. "/" .. tostring(title)
+    layout.seen = layout.seen or {}
+    local count = (layout.seen[base] or 0) + 1
+    layout.seen[base] = count
+    local key = count == 1 and base or (base .. "/" .. count)
     local x, y = ImGui.GetCursorScreenPos()
     local w = ImGui.GetContentRegionAvail()
     local h = layout.heights[key]
     if hasDrawList and h and h > 4 then
         local dl = ImGui.GetWindowDrawList()
-        W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.panel), 8)
-        W.Rect(dl, x, y, x + w, y + h, Theme.U32(p.border), 8)
+        local fx = Theme.effects
+        if fx then W.RectFilled(dl, x + 2, y + 3, x + w + 2, y + h + 3, Theme.U32({ 0, 0, 0 }, 0.30), 6) end
+        W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.panel), 6)
+        if fx then
+            W.GradientV(dl, x + 1, y + 1, x + w - 1, y + math.min(h - 1, 46), Theme.U32(p.accent, 0.075), Theme.U32(p.accent, 0))
+        end
+        W.Rect(dl, x, y, x + w, y + h, Theme.U32(p.border), 6)
+        if fx then
+            W.GradientH(dl, x + 8, y, x + 8 + math.min(w * 0.5, 240), y + 2, Theme.U32(p.accent, 0.95), Theme.U32(p.accent, 0))
+            if h > 30 then W.Brackets(dl, x + 5, y + 5, x + w - 5, y + h - 5, Theme.U32(p.accent2, 0.55), 8, "br") end
+        end
     end
 
     -- A one-cell table gives the card its own padded, clipped content area that grows with its content.
@@ -170,7 +266,14 @@ function W.BeginCard(title, subtitle)
             ImGui.SameLine()
             Theme.Text(p.dim, subtitle)
         end
-        ImGui.Dummy(0, 1)
+        if hasDrawList and Theme.effects then
+            local lx, ly = ImGui.GetCursorScreenPos()
+            local lw = ImGui.GetContentRegionAvail()
+            if type(lw) == "number" and lw > 20 then
+                ImGui.ImDrawListAddRectFilled(ImGui.GetWindowDrawList(), lx, ly - 2, lx + lw, ly - 1, Theme.U32(p.text, 0.06))
+            end
+        end
+        ImGui.Dummy(0, 2)
     end
 end
 
@@ -298,6 +401,7 @@ local function styledButton(label, base, w, h, textCol)
     ImGui.PushStyleColor(ImGuiCol.Text, textCol[1], textCol[2], textCol[3], 1)
     local pressed = ImGui.Button(label, w or 0, h or 0)
     ImGui.PopStyleColor(4)
+    HoverGlow(Theme.current.text)
     return pressed
 end
 
@@ -310,7 +414,94 @@ function W.Danger(label, w, h)
 end
 
 function W.Button(label, w, h)
-    return ImGui.Button(label, w or 0, h or 0)
+    local pressed = ImGui.Button(label, w or 0, h or 0)
+    HoverGlow(Theme.current.accent)
+    return pressed
+end
+
+---Shortens text with ".." so that it fits `width` pixels.
+local fitCache, fitCount = {}, 0
+function W.Fit(text, width)
+    local key = text .. "|" .. math.floor(width) .. "|" .. tostring(Config.data.settings.fontScale)
+    local hit = fitCache[key]
+    if hit then return hit end
+    local out = text
+    if W.TextWidth(text) > width then
+        local n = #text
+        while n > 1 and W.TextWidth(text:sub(1, n) .. "..") > width do n = n - 1 end
+        out = text:sub(1, n) .. ".."
+    end
+    if fitCount > 300 then fitCache, fitCount = {}, 0 end
+    fitCache[key], fitCount = out, fitCount + 1
+    return out
+end
+
+---A clickable tile: icon, title and an optional second line. Returns true when clicked.
+function W.Tile(id, icon, title, sub, w, h, color)
+    local p = Theme.current
+    color = color or p.accent
+    if not hasDrawList then return ImGui.Button(title .. "##tile" .. id, w, 0) end
+    local x, y = ImGui.GetCursorScreenPos()
+    local pressed = ImGui.InvisibleButton("##tile" .. id, w, h)
+    local hovered = ImGui.IsItemHovered()
+    local dl = ImGui.GetWindowDrawList()
+    W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.raised, hovered and 1 or 0.55), 5)
+    if hovered and Theme.effects then
+        W.GradientH(dl, x + 1, y + 1, x + w - 1, y + h - 1, Theme.U32(color, 0.22), Theme.U32(color, 0))
+    end
+    W.Rect(dl, x, y, x + w, y + h, hovered and Theme.U32(color, 0.85) or Theme.U32(p.text, 0.06), 5)
+    W.RectFilled(dl, x, y + 7, x + 3, y + h - 7, Theme.U32(color, hovered and 1 or 0.65), 1.5)
+
+    local lh = W.LineHeight()
+    local tx = x + 13
+    local glyph = W.Icon(icon)
+    if glyph then
+        W.TextAt(tx, y + (h - lh) / 2, color, glyph)
+        tx = tx + W.TextWidth(glyph) + 9
+    end
+    local room = x + w - tx - 8
+    if sub and sub ~= "" and h >= lh * 2 + 10 then
+        W.TextAt(tx, y + h / 2 - lh - 1, p.text, W.Fit(title, room))
+        W.TextAt(tx, y + h / 2 + 1, p.dim, W.Fit(sub, room))
+    else
+        W.TextAt(tx, y + (h - lh) / 2, p.text, W.Fit(title, room))
+    end
+    return pressed
+end
+
+---A read-only tile: small label above a value.
+function W.Stat(icon, label, value, w, h, color)
+    local p = Theme.current
+    color = color or p.accent
+    if not hasDrawList then
+        W.Dim(label)
+        ImGui.SameLine()
+        Theme.Text(color, tostring(value))
+        return
+    end
+    local x, y = ImGui.GetCursorScreenPos()
+    ImGui.Dummy(w, h)
+    local dl = ImGui.GetWindowDrawList()
+    W.RectFilled(dl, x, y, x + w, y + h, Theme.U32(p.raised, 0.55), 5)
+    if Theme.effects then W.GradientH(dl, x, y + h - 2, x + w, y + h, Theme.U32(color, 0.9), Theme.U32(color, 0)) end
+    local lh = W.LineHeight()
+    local tx = x + 11
+    local glyph = W.Icon(icon)
+    if glyph then
+        W.TextAt(tx, y + (h - lh) / 2, color, glyph)
+        tx = tx + W.TextWidth(glyph) + 9
+    end
+    local room = x + w - tx - 6
+    W.TextAt(tx, y + h / 2 - lh - 1, p.dim, W.Fit(string.upper(label), room))
+    W.TextAt(tx, y + h / 2 + 1, p.text, W.Fit(tostring(value), room))
+end
+
+---How many tiles of at least `minW` fit side by side, and how wide each then is.
+function W.Columns(count, minW, gap)
+    local avail = ImGui.GetContentRegionAvail()
+    if type(avail) ~= "number" or avail < 1 then avail = minW end
+    local cols = math.max(1, math.min(count, math.floor((avail + gap) / (minW + gap))))
+    return cols, math.max(40, math.floor((avail - gap * (cols - 1)) / cols))
 end
 
 ---Button that needs a second click within 3 s to fire (for destructive actions).
@@ -387,7 +578,7 @@ end
 ---Key / value row used in info panels.
 function W.KeyValue(key, value, width)
     W.Dim(key)
-    ImGui.SameLine(width or 140)
+    ImGui.SameLine((width or 150) * (tonumber(Config.data.settings.fontScale) or 1))
     ImGui.Text(tostring(value))
 end
 

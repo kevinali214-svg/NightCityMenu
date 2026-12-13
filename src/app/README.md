@@ -1,23 +1,53 @@
-# Night City Menu
+# Night City Menu 2.0
 
-A themed trainer / mod menu for Cyberpunk 2077, built on Cyber Engine Tweaks (Lua only, no other dependencies).
-Opens together with the CET overlay.
+A trainer / mod menu for Cyberpunk 2077 built on Cyber Engine Tweaks. Single-player only.
+It opens together with the CET overlay (the `~` key by default).
+
+## Requirements
+- Cyberpunk 2077 (developed and tested on patch 2.51)
+- Cyber Engine Tweaks for your game patch
+- Optional: **Codeware**, only for the Spawner page (spawning NPCs and vehicles). Everything else works without it.
+
+## Install
+Unpack the archive into your Cyberpunk 2077 folder (or install it with a mod manager). The files belong in
+`bin\x64\plugins\cyber_engine_tweaks\mods\NightCityMenu\`.
+
+To uninstall, switch your toggles off first (Settings -> Disable all features, or the PANIC hotkey), then delete
+that folder.
 
 ## Pages
-- **Player**: invulnerability, infinite stamina / oxygen / RAM / charges, max cyberware capacity, carry capacity, never wanted, wanted-level control, heal / refill
-- **Combat**: infinite ammo (no reload), no spread/recoil, damage multiplier (x2–x100), ammo top-up
-- **Progression**: level, street cred, attribute / perk / relic points, the five skills, eddies (give/take)
-- **Inventory**: crafting & quickhack component presets, give-by-TweakDB-ID with validation, a full item browser (search, category filter, quality colours, favourites, paging)
-- **Vehicles**: repair, flip upright, lift, invulnerable vehicles, auto-repair, garage (unlock/remove any player vehicle, unlock all)
-- **World**: time presets and slider, freeze time, slow motion with speed slider, weather presets, lock weather
-- **Teleport**: saved locations (rename, reorder, delete, distance), back-history, blink forward, nudge up/down, coordinates
-- **Settings**: 4 colour themes, text size, toasts, HUD overlay (corner), remember toggles, panic button, diagnostics log
+- **Home**: status tiles, quick actions, your pinned favourites, what is switched on, and a tile for every page
+- **Player**: invulnerability, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
+  air dash, run speed, noclip, bonus health / armor / RAM, no cooldowns, invisibility, never wanted, wanted level,
+  self buffs, quick save
+- **Combat**: infinite ammo, no recoil, fire rate, extra projectiles, bigger magazine, fast reload, bullet effects,
+  always critical, one-hit kills, damage multiplier, kill and freeze auras, aim powers, weapon builds
+- **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
+  distance, health, snaplines), chams
+- **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, quest facts
+- **Inventory**: give any item in the game: search, categories, favourites, give by TweakDB ID
+- **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
+  (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
+- **Vehicles**: repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
+  vehicle, garage
+- **World**: time of day, freeze time, time lapse, slow motion, stop time, weather, chaos actions
+- **Teleport**: map pin, where you look, saved locations, back-history, blink, coordinates
+- **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
+- **Graphics**: FPS counter, live graphics settings, presets
+- **Lua Console**: run your own Lua against the game
+- **Settings**: themes, text size, window opacity, effects, toasts, HUD, diagnostics
 
 ## Hotkeys
-Every toggle plus: heal, refill, clear wanted, ammo, blink, teleport back, save location, repair, flip,
-HUD on/off and PANIC. Bind them in CET overlay -> Bindings.
+Every toggle and most quick actions can be bound in the CET overlay -> Bindings, under Night City Menu.
+The PANIC hotkey switches every feature off at once.
+
+## Good to know
+- Right-click a toggle's name to pin it to Favourites on the Home page.
+- Quick save before using Quest facts, Chaos, or anything else you might want to undo.
+- Spawned NPCs and vehicles are not stored in your save.
+- Errors never crash the game: they show as red toasts and in Settings -> Diagnostics.
 
 ## Files
-`config.json` (created automatically) stores settings, enabled toggles, saved locations and favourites.
-Errors never crash the game: they show as red toasts and in Settings -> Diagnostics, and in
-`NightCityMenu.log` next to this file.
+`config.json` (created automatically) stores your settings, enabled toggles, saved locations and favourites.
+`config.bak.json` is the copy from before your last change; the menu falls back to it if `config.json` cannot be read.
+`live.log` is the menu's own log; attach it when you report a problem.

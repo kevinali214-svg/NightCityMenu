@@ -76,6 +76,23 @@ for _, p in ipairs(PAIRS) do
     end
 end
 
+-- ImGui scales text by a window's own font scale times its direct parent's, and no further up. The main
+-- window carries the "Text size" setting, so its children get it, but a box inside a child would fall
+-- back to normal size. Such boxes are given the scale themselves here.
+Gui.fontScale = 1
+if Gui.BeginChild and real.SetWindowFontScale then
+    local beginChild = Gui.BeginChild
+    Gui.BeginChild = function(...)
+        local children = 0
+        for i = 1, #stack do
+            if stack[i] == "child" then children = children + 1 end
+        end
+        local a, b, c = beginChild(...)
+        if children == 1 and Gui.fontScale ~= 1 then pcall(real.SetWindowFontScale, Gui.fontScale) end
+        return a, b, c
+    end
+end
+
 ---Current depth; pass it to Unwind later.
 function Gui.Mark()
     return #stack

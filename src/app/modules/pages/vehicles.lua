@@ -62,10 +62,11 @@ Features.Define({
 
 -- Actions --------------------------------------------------------------------------------------------
 
+-- These are reached from buttons, home tiles and hotkeys; all of them act on the next game update.
 function Vehicles.Repair()
-    local v = Mounted()
-    if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-    Core.Try("Repair", function()
+    Core.Defer("Repair", function()
+        local v = Mounted()
+        if not v then Core.Notify("You are not in a vehicle.", "warn") return end
         v.vehicleComponent:RepairVehicle()
         pcall(function() v:DestructionResetGrid() end)
         pcall(function() v:DestructionResetGlass() end)
@@ -74,9 +75,9 @@ function Vehicles.Repair()
 end
 
 function Vehicles.Flip()
-    local v = Mounted()
-    if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-    Core.Try("Flip", function()
+    Core.Defer("Flip", function()
+        local v = Mounted()
+        if not v then Core.Notify("You are not in a vehicle.", "warn") return end
         local pos = v:GetWorldPosition()
         local yaw = v:GetWorldYaw()
         Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + 1.5, 1), EulerAngles.new(0, 0, yaw))
@@ -85,9 +86,9 @@ function Vehicles.Flip()
 end
 
 function Vehicles.Boost(height)
-    local v = Mounted()
-    if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-    Core.Try("Lift", function()
+    Core.Defer("Lift", function()
+        local v = Mounted()
+        if not v then Core.Notify("You are not in a vehicle.", "warn") return end
         local pos = v:GetWorldPosition()
         Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + height, 1), EulerAngles.new(0, 0, v:GetWorldYaw()))
     end)
@@ -119,6 +120,87 @@ end
 
 function Vehicles.Sirens(on)
     OnMounted(on and "Sirens on" or "Sirens off", function(v) v.vehicleComponent:ToggleSiren(on, on) end)
+end
+
+-- Doors, windows, lights, horn and radio: the vehicle you are in, or else the one you look at --------
+
+local function OnVehicle(label, fn)
+    Core.Defer(label, function()
+        local E = require("modules/entities")
+        local v = Mounted()
+        if not v then
+            local target = E.LookedAt()
+            if target and E.IsVehicle(target) then v = target end
+        end
+        if not v then Core.Notify("Get in a vehicle or look at one first.", "warn") return end
+        local ok, err = pcall(fn, v, E)
+        if ok then
+            Core.Notify(label .. ".")
+        else
+            Core.LogOnce(label .. ": " .. tostring(err))
+            Core.Notify(label .. " does not work on this vehicle or game version.", "error")
+        end
+    end)
+end
+
+function Vehicles.Doors(open)
+    OnVehicle(open and "Doors opened" or "Doors closed", function(v)
+        local ps = v:GetVehiclePS()
+        if open then ps:OpenAllVehDoors(false) else ps:CloseAllVehDoors(false) end
+    end)
+end
+
+function Vehicles.Windows(open)
+    OnVehicle(open and "Windows opened" or "Windows closed", function(v)
+        local ps = v:GetVehiclePS()
+        if open then ps:OpenAllVehWindows() else ps:CloseAllVehWindows() end
+    end)
+end
+
+function Vehicles.Lights(on)
+    OnVehicle(on and "Lights on" or "Lights off", function(v) v:GetAccessoryController():ToggleLights(on) end)
+end
+
+local function SetHorn(v, on)
+    if pcall(function() v:ToggleHorn(on) end) then return true end
+    return pcall(function() v.vehicleComponent:ToggleVehicleHorn(on, false) end)
+end
+
+function Vehicles.Horn()
+    OnVehicle("Horn", function(v, E)
+        if not SetHorn(v, true) then error("no horn function") end
+        local id = v:GetEntityID()
+        Core.After(1.5, "horn off", function()
+            local again = E.Resolve(id)
+            if again then SetHorn(again, false) end
+        end)
+    end)
+end
+
+-- The game's radio stations, in the order of its own station list (index 0 first).
+Vehicles.STATIONS = {
+    "Aggro industrial", "Electro industrial", "Hip-hop", "Aggro techno", "Downtempo", "Attitude rock", "Pop",
+    "Latino", "Metal", "Minimal techno", "Jazz", "Growl FM", "Dark Star", "Impulse FM", "Edgerunners",
+}
+
+function Vehicles.Radio(on)
+    OnVehicle(on and "Radio on" or "Radio off", function(v) v:ToggleRadioReceiver(on) end)
+end
+
+function Vehicles.NextStation()
+    OnVehicle("Next station", function(v)
+        v:ToggleRadioReceiver(true)
+        v:NextRadioReceiverStation()
+    end)
+end
+
+function Vehicles.Station(index)
+    local name = Vehicles.STATIONS[index]
+    if not name then return end
+    OnVehicle("Radio: " .. name, function(v)
+        v:ToggleRadioReceiver(true)
+        v:SetRadioReceiverStation(index - 1)
+    end)
 end
 
 -- Tools for the vehicle you are looking at ------------------------------------------------------------
@@ -156,6 +238,8 @@ end
 -- Garage ---------------------------------------------------------------------------------------------
 
 local garage = { list = nil, query = "", filter = 0 }
+-- Another save owns different vehicles.
+Core.OnSessionStart(function() garage.list = nil end)
 
 local function LoadGarage()
     local vs = Game.GetVehicleSystem()
@@ -179,7 +263,7 @@ local function LoadGarage()
 end
 
 local function SetUnlocked(entry, on)
-    Core.Try("Garage", function()
+    Core.Defer("Garage", function()
         Game.GetVehicleSystem():EnablePlayerVehicle(entry.sid, on, false)
         entry.unlocked = on
         Core.Notify((on and "Unlocked " or "Removed ") .. entry.label, on and "ok" or "info")
@@ -189,7 +273,7 @@ end
 local function DrawGarage(now)
     W.Section("Garage", "call any vehicle from your phone")
     if not garage.list then
-        if W.Primary("Load vehicle list") then Core.Try("Garage", LoadGarage) end
+        if W.Primary("Load vehicle list") then Core.Defer("Garage", LoadGarage) end
         return
     end
 
@@ -200,10 +284,10 @@ local function DrawGarage(now)
     ImGui.SetNextItemWidth(130)
     garage.filter = ImGui.Combo("##vfilter", garage.filter, { "All", "Owned", "Not owned" }, 3)
     ImGui.SameLine()
-    if ImGui.SmallButton("Refresh") then Core.Try("Garage", LoadGarage) end
+    if ImGui.SmallButton("Refresh") then Core.Defer("Garage", LoadGarage) end
     ImGui.SameLine()
     if W.Confirm("unlockall", "Unlock all", now) then
-        Core.Try("Garage", function()
+        Core.Defer("Garage", function()
             Game.GetVehicleSystem():EnableAllPlayerVehicles()
             LoadGarage()
             Core.Notify("Every player vehicle unlocked.")
@@ -255,6 +339,35 @@ function Vehicles.Draw(now)
     ImGui.SameLine()
     if W.Button("Sirens off", 100) then Vehicles.Sirens(false) end
     W.EndDisabled()
+
+    W.Section("Doors, lights & radio", "the vehicle you are in, or the one you look at")
+    if W.Button("Open doors", 110) then Vehicles.Doors(true) end
+    ImGui.SameLine()
+    if W.Button("Close doors", 110) then Vehicles.Doors(false) end
+    ImGui.SameLine()
+    if W.Button("Windows down", 120) then Vehicles.Windows(true) end
+    ImGui.SameLine()
+    if W.Button("Windows up", 110) then Vehicles.Windows(false) end
+    if W.Button("Lights on", 110) then Vehicles.Lights(true) end
+    ImGui.SameLine()
+    if W.Button("Lights off", 110) then Vehicles.Lights(false) end
+    ImGui.SameLine()
+    if W.Button("Horn", 80) then Vehicles.Horn() end
+    if W.Button("Radio on", 110) then Vehicles.Radio(true) end
+    ImGui.SameLine()
+    if W.Button("Radio off", 110) then Vehicles.Radio(false) end
+    ImGui.SameLine()
+    if W.Button("Next station", 120) then Vehicles.NextStation() end
+    ImGui.SameLine()
+    ImGui.SetNextItemWidth(170)
+    local values = require("modules/config").data.values
+    local station, picked = ImGui.Combo("##station", (values.radioStation or 1) - 1, Vehicles.STATIONS, #Vehicles.STATIONS)
+    if picked and type(station) == "number" then
+        values.radioStation = station + 1
+        require("modules/config").Touch()
+        Vehicles.Station(station + 1)
+    end
+    W.Help("Picking a station switches the radio on and tunes it. Motorbikes have no doors or windows to open.")
 
     W.Section("Any vehicle", "take the one in front of you")
     if W.Primary("Drive it", 110) then Vehicles.EnterTarget(nil) end

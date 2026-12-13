@@ -49,13 +49,29 @@ local function idString(tdbid)
     return nil
 end
 
+---Adds an item on the next game update (buttons are pressed while the overlay is being drawn).
 function Inventory.Give(tdbid, qty, label)
-    Core.WithPlayer("Give item", function(player)
-        local id = type(tdbid) == "string" and TweakDBID.new(tdbid) or tdbid
-        Game.GetTransactionSystem():GiveItem(player, ItemID.FromTDBID(id), qty)
-        Core.Notify(string.format("Added %dx %s", qty, label or idString(id) or "item"))
+    qty = math.max(1, math.floor(tonumber(qty) or 1))
+    Core.Defer("give item", function()
+        Core.WithPlayer("Give item", function(player)
+            local id = type(tdbid) == "string" and TweakDBID.new(tdbid) or tdbid
+            Game.GetTransactionSystem():GiveItem(player, ItemID.FromTDBID(id), qty)
+            Core.Notify(string.format("Added %dx %s", qty, label or idString(id) or "item"))
+        end)
     end)
 end
+
+---A text key for a TweakDBID, the same for two IDs of the same record.
+function Inventory.SlotKey(id)
+    local ok, key = pcall(function()
+        if id.hash ~= nil then return tostring(id.hash) .. ":" .. tostring(id.length) end
+        return tostring(id.value)
+    end)
+    return ok and key or tostring(id)
+end
+
+---The item catalogue shared with the Loot page: { state, items }.
+function Inventory.Catalogue() return catalog end
 
 -- Catalogue building -----------------------------------------------------------------------------------
 
@@ -80,8 +96,22 @@ local function IndexRecord(record)
     pcall(function() itype = record:ItemType():Type().value end)
     local quality = ""
     pcall(function() quality = record:Quality():Type().value end)
+    -- Quest items are kept out of random loot; parts remember which slots they fit (for the loot editor).
+    local quest = false
+    pcall(function() quest = record:TagsContains(CName.new("Quest")) == true end)
+    local slots = nil
+    if type(itype) == "string" and itype:sub(1, 4) == "Prt_" then
+        pcall(function()
+            local list = record:PlacementSlots()
+            for i = 1, math.min(#list, 16) do
+                slots = slots or {}
+                slots[Inventory.SlotKey(list[i]:GetID())] = true
+            end
+        end)
+    end
     table.insert(catalog.items, {
         tdbid = id, sid = sid or "<unnamed record>", name = name, type = itype or "?", quality = quality or "",
+        quest = quest, slots = slots,
         search = string.lower(name .. " " .. (sid or "") .. " " .. (itype or "")),
     })
 end
@@ -125,10 +155,13 @@ local function matchesCategory(item, cat)
 end
 
 local function Refilter()
-    local key = view.query .. "|" .. view.category .. "|" .. #catalog.items .. "|" .. tostring(view.favRev)
+    -- Starring an item only changes the list when the list is the favourites.
+    local favs = CATEGORIES[view.category] and CATEGORIES[view.category].match == "fav"
+    local key = view.query .. "|" .. view.category .. "|" .. #catalog.items .. "|" .. (favs and tostring(view.favRev) or "")
     if key == view.key then return end
     view.key = key
-    view.page = 0
+    local shown = view.query .. "|" .. view.category
+    if shown ~= view.shown then view.shown, view.page = shown, 0 end      -- a new search starts on page 1
     local q = string.lower(view.query)
     local cat = CATEGORIES[view.category]
     local out = {}
@@ -147,12 +180,31 @@ local QUALITY_COLORS = {
 
 -- Drawing ----------------------------------------------------------------------------------------------
 
+-- Whether a record exists, remembered: asking the game ten times a frame is wasteful.
+local known, knownCount = {}, 0
+local function Known(id)
+    local v = known[id]
+    if v == nil then
+        local ok, rec = pcall(function() return TweakDB:GetRecord(id) end)
+        v = ok and rec ~= nil
+        if knownCount > 200 then known, knownCount = {}, 0 end
+        known[id], knownCount = v, knownCount + 1
+    end
+    return v
+end
+
+---Whether an existing record is an item (and not a vehicle or character, which cannot be given).
+local function IsItem(id)
+    local ok, is = pcall(function() return TweakDB:GetRecord(id):IsA("gamedataItem_Record") end)
+    return not (ok and is == false)
+end
+
 local function DrawQuick()
     for _, group in ipairs(QUICK) do
         W.Section(group.label)
         for i, entry in ipairs(group.items) do
             if i > 1 then ImGui.SameLine() end
-            local exists = TweakDB:GetRecord(entry[2]) ~= nil
+            local exists = Known(entry[2])
             W.BeginDisabled(not exists)
             if W.Button(entry[1] .. " x100##" .. entry[2]) then Inventory.Give(entry[2], 100, entry[1] .. " component") end
             W.EndDisabled()
@@ -164,15 +216,23 @@ end
 local function DrawCustomId()
     W.Section("By TweakDB ID")
     ImGui.SetNextItemWidth(320)
-    view.customId = ImGui.InputTextWithHint("##customid", "e.g. Items.Preset_Lexington_Default", view.customId or "", 256)
+    local typed = ImGui.InputTextWithHint("##customid", "e.g. Items.Preset_Lexington_Default", view.customId or "", 256)
+    if type(typed) == "string" then view.customId = typed end
+    local id = ((view.customId or ""):gsub("^%s+", ""):gsub("%s+$", ""))      -- pasted IDs often carry spaces
     ImGui.SameLine()
-    local valid = view.customId ~= "" and TweakDB:GetRecord(view.customId) ~= nil
+    ImGui.SetNextItemWidth(110)
+    local qty, used = ImGui.InputInt("Qty##custom", view.quantity, 1, 10)
+    if used and type(qty) == "number" then view.quantity = Core.Clamp(qty, 1, 9999) end
+    ImGui.SameLine()
+    local exists = id ~= "" and Known(id)
+    local valid = exists and IsItem(id)
     W.BeginDisabled(not valid)
-    if W.Primary("Give##custom") then Inventory.Give(view.customId, view.quantity) end
+    if W.Primary("Give##custom") then Inventory.Give(id, view.quantity) end
     W.EndDisabled()
-    if view.customId ~= "" then
+    if id ~= "" then
         ImGui.SameLine()
-        if valid then W.Chip("valid") else W.Chip("unknown ID", Theme.current.danger) end
+        if valid then W.Chip("valid") elseif exists then W.Chip("not an item", Theme.current.danger)
+        else W.Chip("unknown ID", Theme.current.danger) end
     end
 end
 
@@ -203,7 +263,7 @@ local function DrawBrowser()
     ImGui.SameLine()
     ImGui.SetNextItemWidth(100)
     local qty, used = ImGui.InputInt("Qty##browser", view.quantity, 1, 10)
-    if used then view.quantity = Core.Clamp(qty, 1, 9999) end
+    if used and type(qty) == "number" then view.quantity = Core.Clamp(qty, 1, 9999) end
 
     Refilter()
     local results = view.results

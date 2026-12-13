@@ -93,6 +93,8 @@ local slowmo = Features.Define({
     name = "Slow motion",
     desc = "Slows down the whole world (bullet-time). Use the slider to set the speed.",
     enable = function()
+        local stop = Features.byId.stoptime
+        if stop and stop.enabled then Features.Set(stop, false, true) end
         Game.GetTimeSystem():SetTimeDilation(DILATION, Config.data.values.timeScale)
     end,
     disable = function()
@@ -109,6 +111,24 @@ slowmo.draw = function()
     end
 end
 
+local STOP = "NightCityMenuStop"
+Features.Define({
+    id = "stoptime", page = "world", group = "Time",
+    name = "Stop time",
+    desc = "Everyone and everything freezes in place while you keep moving. Bullets hang in the air until time runs again.",
+    enable = function()
+        if slowmo.enabled then Features.Set(slowmo, false, true) end
+        local ts = Game.GetTimeSystem()
+        ts:SetIgnoreTimeDilationOnLocalPlayerZero(true)
+        ts:SetTimeDilation(STOP, 0.0000000000001)
+    end,
+    disable = function()
+        local ts = Game.GetTimeSystem()
+        pcall(function() ts:UnsetTimeDilation(STOP) end)
+        pcall(function() ts:SetIgnoreTimeDilationOnLocalPlayerZero(false) end)
+    end,
+})
+
 -- Weather ----------------------------------------------------------------------------------------------
 
 function World.SetWeather(index)
@@ -124,7 +144,10 @@ end
 
 function World.ResetWeather()
     Core.WithPlayer("Weather", function()
+        -- Lock weather would put the old weather straight back.
+        if Features.byId.lockweather and Features.byId.lockweather.enabled then Features.Set("lockweather", false, true) end
         Game.GetWeatherSystem():ResetWeather(true)
+        World.natural = true
         Core.Notify("Weather returned to the natural cycle.", "info")
     end)
 end
@@ -221,6 +244,11 @@ end
 
 local draft = { hour = nil, minute = nil }
 
+-- Buttons are pressed while the overlay is being drawn; the game is changed on its next update instead.
+local function SetTimeLater(hour, minute)
+    Core.Defer("time", function() World.SetTime(hour, minute) end)
+end
+
 function World.DrawActions(now)
     local c = Core.cache
     W.Section("Clock", string.format("%02d:%02d", c.hour or 0, c.minute or 0))
@@ -228,37 +256,37 @@ function World.DrawActions(now)
     local presets = { { "Dawn", 6, 0 }, { "Noon", 12, 0 }, { "Golden hour", 18, 30 }, { "Dusk", 20, 0 }, { "Midnight", 0, 0 } }
     for i, p in ipairs(presets) do
         if i > 1 then ImGui.SameLine() end
-        if W.Button(p[1]) then World.SetTime(p[2], p[3]) end
+        if W.Button(p[1]) then SetTimeLater(p[2], p[3]) end
     end
 
-    draft.hour = draft.hour or c.hour or 12
-    draft.minute = draft.minute or c.minute or 0
+    draft.hour = draft.hour or (c.valid and c.hour) or 12
+    draft.minute = draft.minute or (c.valid and c.minute) or 0
     ImGui.SetNextItemWidth(160)
     draft.hour = ImGui.SliderInt("##hour", draft.hour, 0, 23, "%02d h")
     ImGui.SameLine()
     ImGui.SetNextItemWidth(160)
     draft.minute = ImGui.SliderInt("##minute", draft.minute, 0, 59, "%02d min")
     ImGui.SameLine()
-    if W.Primary("Set time") then World.SetTime(draft.hour, draft.minute) end
+    if W.Primary("Set time") then SetTimeLater(draft.hour, draft.minute) end
     ImGui.SameLine()
-    if ImGui.SmallButton("-1h") then World.SetTime(((c.hour or 0) - 1) % 24, c.minute or 0) end
+    if ImGui.SmallButton("-1h") then SetTimeLater(((c.hour or 0) - 1) % 24, c.minute or 0) end
     ImGui.SameLine()
-    if ImGui.SmallButton("+1h") then World.SetTime(((c.hour or 0) + 1) % 24, c.minute or 0) end
+    if ImGui.SmallButton("+1h") then SetTimeLater(((c.hour or 0) + 1) % 24, c.minute or 0) end
     ImGui.SameLine()
-    if ImGui.SmallButton("+6h") then World.SetTime(((c.hour or 0) + 6) % 24, c.minute or 0) end
+    if ImGui.SmallButton("+6h") then SetTimeLater(((c.hour or 0) + 6) % 24, c.minute or 0) end
     ImGui.SameLine()
-    if ImGui.SmallButton("+12h") then World.SetTime(((c.hour or 0) + 12) % 24, c.minute or 0) end
+    if ImGui.SmallButton("+12h") then SetTimeLater(((c.hour or 0) + 12) % 24, c.minute or 0) end
 
     W.Section("Weather")
     local v = Config.data.values
     for i, w in ipairs(World.weathers) do
         if (i - 1) % 5 ~= 0 then ImGui.SameLine() end
-        local selected = v.weather == i
+        local selected = v.weather == i and not World.natural
         local pressed
         if selected then pressed = W.Primary(w[1] .. "##w", 110) else pressed = W.Button(w[1] .. "##w", 110) end
-        if pressed then World.SetWeather(i) end
+        if pressed then World.natural = false; Core.Defer("weather", function() World.SetWeather(i) end) end
     end
-    if W.Button("Natural cycle", 228) then World.ResetWeather() end
+    if W.Button("Natural cycle", 228) then Core.Defer("weather", World.ResetWeather) end
     DrawChaos(now or Core.time)
 end
 

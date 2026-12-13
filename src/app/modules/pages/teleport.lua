@@ -12,6 +12,11 @@ local history = {}           -- positions before each teleport (for "Back")
 local MAX_HISTORY = 25
 local ui = { name = "", coords = { 0, 0, 0 }, renaming = nil, renameText = "", filter = "" }
 
+-- "Back" must never lead to a place from a different save.
+Core.OnSessionStart(function()
+    for i = #history, 1, -1 do history[i] = nil end
+end)
+
 local function Here(player)
     local p = player:GetWorldPosition()
     return { x = p.x, y = p.y, z = p.z, yaw = player:GetWorldYaw() }
@@ -106,7 +111,7 @@ function Teleport.ToLook()
         end
         local here = player:GetWorldPosition()
         local d = Core.Distance(here, { x = x, y = y, z = z })
-        if d < 1.5 then return end
+        if d < 1.5 then Core.Notify("You are already there.", "info") return end
         if d > 1000 then Core.Notify("That is too far away.", "warn") return end
         local k = (d - 1) / d                      -- stop a metre short of the surface
         Teleport.To({ x = here.x + (x - here.x) * k, y = here.y + (y - here.y) * k, z = here.z + (z - here.z) * k + 0.5,
@@ -158,18 +163,18 @@ local function DrawPosition()
     end
 
     local v = Config.data.values
-    if W.Primary("Blink forward", 130) then Teleport.Blink(v.blinkDistance) end
+    if W.Primary("Blink forward", 130) then local n = v.blinkDistance; Core.Defer("blink", function() Teleport.Blink(n) end) end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(160)
     local d, used = ImGui.SliderInt("##blink", v.blinkDistance, 2, 200, "%d m")
     if used then v.blinkDistance = d; Config.Touch() end
     ImGui.SameLine()
-    if W.Button("Up 10 m") then Teleport.Nudge(10) end
+    if W.Button("Up 10 m") then Core.Defer("nudge", function() Teleport.Nudge(10) end) end
     ImGui.SameLine()
-    if W.Button("Down 2 m") then Teleport.Nudge(-2) end
+    if W.Button("Down 2 m") then Core.Defer("nudge", function() Teleport.Nudge(-2) end) end
 
     W.BeginDisabled(#history == 0)   -- the Back button below changes #history; the region remembers its own state
-    if W.Button(string.format("Back (%d)", #history), 130) then Teleport.Back() end
+    if W.Button(string.format("Back (%d)", #history), 130) then Core.Defer("teleport back", Teleport.Back) end
     W.EndDisabled()
     W.Tooltip("Return to where you were before the last teleport.")
 end
@@ -180,12 +185,18 @@ local function DrawCoords()
     for i, axis in ipairs({ "X", "Y", "Z" }) do
         if i > 1 then ImGui.SameLine() end
         ImGui.SetNextItemWidth(110)
-        c[i] = ImGui.InputFloat(axis .. "##coord", c[i], 0, 0, "%.2f")
+        local n = ImGui.InputFloat(axis .. "##coord", c[i], 0, 0, "%.2f")
+        -- The map is a few kilometres across: anything far outside it is a typo, and would drop you into the void.
+        if type(n) == "number" and n == n then c[i] = Core.Clamp(n, -20000, 20000) end
     end
     ImGui.SameLine()
+    local empty = c[1] == 0 and c[2] == 0 and c[3] == 0
+    W.BeginDisabled(empty)
     if W.Primary("Go##coords") then
-        Teleport.To({ x = ui.coords[1], y = ui.coords[2], z = ui.coords[3], yaw = Core.cache.yaw }, "coordinates")
+        local to = { x = c[1], y = c[2], z = c[3], yaw = Core.cache.yaw }
+        Core.Defer("teleport", function() Teleport.To(to, "coordinates") end)
     end
+    W.EndDisabled()
     ImGui.SameLine()
     if ImGui.SmallButton("Use current") and Core.cache.pos then
         ui.coords = { Core.cache.pos.x, Core.cache.pos.y, Core.cache.pos.z }
@@ -197,7 +208,8 @@ local function DrawSaved(now)
     W.Section("Saved locations", tostring(#locs))
 
     ImGui.SetNextItemWidth(240)
-    ui.name = ImGui.InputTextWithHint("##locname", "Name (optional)", ui.name, 64)
+    local typed = ImGui.InputTextWithHint("##locname", "Name (optional)", ui.name, 64)
+    if type(typed) == "string" then ui.name = typed end
     ImGui.SameLine()
     if W.Primary("Save current position") then
         Teleport.SaveHere(ui.name)
@@ -210,7 +222,8 @@ local function DrawSaved(now)
     end
 
     ImGui.SetNextItemWidth(240)
-    ui.filter = ImGui.InputTextWithHint("##locfilter", "Filter...", ui.filter, 64)
+    local filterText = ImGui.InputTextWithHint("##locfilter", "Filter...", ui.filter, 64)
+    if type(filterText) == "string" then ui.filter = filterText end
 
     ImGui.BeginChild("##locs", 0, 260, true)
     local filter = string.lower(ui.filter)
@@ -218,12 +231,12 @@ local function DrawSaved(now)
     for i, loc in ipairs(locs) do
         if filter == "" or string.lower(loc.name):find(filter, 1, true) then
             ImGui.PushID(i)
-            if W.Primary("Go", 44) then Teleport.To(loc, loc.name) end
+            if W.Primary("Go", 44) then local to = loc; Core.Defer("teleport", function() Teleport.To(to, to.name) end) end
             ImGui.SameLine()
             if ui.renaming == i then
                 ImGui.SetNextItemWidth(200)
                 local text, enter = ImGui.InputText("##rn", ui.renameText, 64, ImGuiInputTextFlags.EnterReturnsTrue)
-                ui.renameText = text
+                if type(text) == "string" then ui.renameText = text end
                 ImGui.SameLine()
                 if enter or ImGui.SmallButton("OK") then
                     loc.name = ui.renameText ~= "" and ui.renameText or loc.name
@@ -247,7 +260,8 @@ local function DrawSaved(now)
             ImGui.SameLine()
             if ImGui.SmallButton("v") and i < #locs then moveFrom, moveTo = i, i + 1 end
             ImGui.SameLine()
-            if W.Confirm("del" .. i, "Delete", now) then removeIndex = i end
+            -- Keyed by the location as well as the row, so a half-confirmed Delete never lands on another one.
+            if W.Confirm("del" .. i .. tostring(loc.name), "Delete", now) then removeIndex = i end
             ImGui.PopID()
         end
     end
@@ -255,9 +269,11 @@ local function DrawSaved(now)
 
     if moveFrom then
         locs[moveFrom], locs[moveTo] = locs[moveTo], locs[moveFrom]
+        ui.renaming = nil       -- rows moved: a rename in progress would now point at a different one
         Config.Touch()
     end
     if removeIndex then
+        ui.renaming = nil
         local removed = table.remove(locs, removeIndex)
         Config.Touch()
         Core.Notify("Deleted " .. removed.name, "info")

@@ -21,7 +21,7 @@ local E = {
     holding = nil,    -- why the queue is waiting right now (shown in the UI), or nil
 }
 
-local TAG, TAG_KIND = "NCM", { npc = "NCM_NPC", vehicle = "NCM_VEH" }
+local TAG, TAG_KIND, TAG_SQUAD = "NCM", { npc = "NCM_NPC", vehicle = "NCM_VEH" }, "NCM_SQUAD"
 local REASON = "NightCityMenu"
 E.HARD_LIMIT = { npc = 40, vehicle = 15 }
 E.MAX_QUEUE = 40
@@ -87,7 +87,7 @@ end
 function E.Count(kind)
     local n, queued = 0, 0
     for _, e in ipairs(E.list) do
-        if kind == nil or e.kind == kind then n = n + 1 end
+        if (kind == nil or e.kind == kind) and e.state ~= "dead" then n = n + 1 end
     end
     for _, q in ipairs(E.queue) do
         if kind == nil or q.kind == kind then queued = queued + 1 end
@@ -163,9 +163,13 @@ function E.Request(kind, record, label, opts, count)
             kind == "npc" and "NPC" or "Vehicle", E.Limit(kind)), "warn")
         return false
     end
-    count = math.min(count, room)
+    if count > room then
+        Core.Notify(string.format("Spawning %d of %d: the %s limit is %d.", room, count, kind == "npc" and "NPC" or "vehicle", E.Limit(kind)), "info")
+        count = room
+    end
     for i = 1, count do
-        table.insert(E.queue, { kind = kind, record = record, label = tostring(label or record), opts = opts, slot = i - 1 })
+        -- Slots carry on from what is already waiting, so separate requests do not land on the same spot.
+        table.insert(E.queue, { kind = kind, record = record, label = tostring(label or record), opts = opts, slot = queued + i - 1 })
     end
     return true
 end
@@ -173,11 +177,14 @@ end
 local function CreateNow(req)
     local sys = System()
     local player = Core.Player()
-    if not sys or not player then return false, "not ready" end
+    if not player then return false, "no save is loaded" end
+    if not sys then return false, "Codeware is not available" end
 
     local spec = DynamicEntitySpec.new()
     spec.recordID = TweakDBID.new(req.record)
     spec.tags = { TAG, TAG_KIND[req.kind] }
+    -- Squad members carry their own tag, so a reloaded menu still knows who is in the squad.
+    if req.kind == "npc" and req.opts.mode == "companion" then spec.tags = { TAG, TAG_KIND[req.kind], TAG_SQUAD } end
     spec.persistState = false       -- gone after a save load: nothing of ours ends up in save files
     spec.persistSpawn = false
     spec.alwaysSpawned = false      -- streams out with distance like any other entity
@@ -200,7 +207,7 @@ local function CreateNow(req)
     end
 
     local id = sys:CreateEntity(spec)
-    if id == nil then return false, "the game refused the spawn" end
+    if id == nil then return false, "the game refused this record" end
     table.insert(E.list, {
         id = id, key = E.Key(id), kind = req.kind, record = req.record, label = req.label,
         state = "spawning", born = Core.time, opts = req.opts,
@@ -257,6 +264,8 @@ end
 
 function E.Kill(npc)
     if E.IsPlayer(npc) then return false end
+    -- One the menu made invulnerable would shrug the kill off.
+    if E.godded[E.Key(npc:GetEntityID())] then pcall(E.SetInvulnerable, npc, false) end
     npc:Kill(Core.Player(), false, false)
     return true
 end
@@ -307,11 +316,18 @@ local function Send(npc, cmd)
 end
 
 ---Teleports an NPC next to the player.
+local bring = { at = -math.huge, n = 0 }
 function E.BringToPlayer(npc)
     local player = Core.Player()
     if not player then return false end
+    -- Several brought in one go stand in a row instead of inside each other.
+    if Core.time - bring.at > 0.5 then bring.n = 0 end
+    bring.at = Core.time
+    local side = ((bring.n % 5) - 2) * 1.0
+    local back = math.floor(bring.n / 5) * 1.2
+    bring.n = bring.n + 1
     local cmd = NewObject("handle:AITeleportCommand")
-    cmd.position = (NpcSpot(player, 1.5, 0))
+    cmd.position = (NpcSpot(player, 1.8 + back, bring.n == 1 and 0 or side))
     cmd.rotation = player:GetWorldYaw() + 180
     cmd.doNavTest = false
     return Send(npc, cmd)
@@ -557,28 +573,60 @@ local function OnAppeared(entry, ent)
         return
     end
     local mode = entry.opts.mode
+    local applied = true
     if mode == "companion" then
-        Core.TryQuiet("companion", E.MakeCompanion, ent)
+        applied = Core.TryQuiet("companion", E.MakeCompanion, ent)
     elseif mode == "friendly" or mode == "hostile" then
-        Core.TryQuiet("attitude", E.SetAttitude, ent, mode)
+        applied = Core.TryQuiet("attitude", E.SetAttitude, ent, mode)
+    end
+    if not applied then
+        Core.Notify(entry.label .. " cannot be made " .. mode .. ": spawned with its default behaviour.", "warn")
+        entry.opts = { invulnerable = entry.opts.invulnerable, mode = "default" }
     end
     if entry.opts.invulnerable then Core.TryQuiet("invulnerable NPC", E.SetInvulnerable, ent, true) end
+end
+
+local function Paused()
+    local ok, paused = pcall(function() return Game.GetTimeSystem():IsPausedState() end)
+    return ok and paused == true
+end
+
+local CORPSE_TIME = 30      -- seconds a dead spawn is left lying before it is cleaned up
+
+-- Failed spawns are reported together: a squad of ten that fails says so once, not ten times.
+local failures = { count = 0, first = nil, why = nil, kind = "error", at = 0 }
+
+local function SpawnFailed(label, why, kind)
+    E.stats.failed = E.stats.failed + 1
+    if failures.count == 0 then failures.first, failures.why, failures.kind, failures.at = label, why, kind or "error", Core.time end
+    failures.count = failures.count + 1
+end
+
+local function ReportFailures()
+    if failures.count == 0 then return end
+    if #E.queue > 0 and Core.time - failures.at < 2 then return end      -- more of the batch may still fail
+    local who = failures.first
+    if failures.count > 1 then who = string.format("%s and %d more", who, failures.count - 1) end
+    Core.Notify(string.format("Could not spawn %s: %s.", who, failures.why), failures.kind)
+    failures.count = 0
 end
 
 local function CheckTracked()
     if #E.list == 0 then return end
     local sys = System()
+    local paused = Paused()
     for i = #E.list, 1, -1 do
         local e = E.list[i]
         local ent = E.Resolve(e.id)
         if e.state == "spawning" then
             if ent then
                 OnAppeared(e, ent)
+            elseif paused then
+                e.born = e.born + 0.25      -- nothing appears while the game is paused: do not count that time
             elseif Core.time - e.born > SPAWN_TIMEOUT then
                 if sys then pcall(function() sys:DeleteEntity(e.id) end) end
                 table.remove(E.list, i)
-                E.stats.failed = E.stats.failed + 1
-                Core.Notify(e.label .. " did not appear and was removed (this record may not be spawnable).", "warn")
+                SpawnFailed(e.label, "it never appeared, so this record is probably not spawnable", "warn")
             end
         else
             local managed = true
@@ -586,11 +634,37 @@ local function CheckTracked()
                 local ok, m = pcall(function() return sys:IsManaged(e.id) end)
                 if ok then managed = m == true end
             end
+            local dead = false
+            if managed and ent and e.kind == "npc" then
+                local ok, d = pcall(function() return ent:IsDead() end)
+                dead = ok and d == true
+            end
             if not managed then
                 Forget(e)                              -- deleted by the game or another mod
+            elseif dead then
+                -- A corpse no longer counts towards the limit or the squad, and is tidied away after a while.
+                if e.state ~= "dead" then e.state, e.diedAt = "dead", Core.time end
+                if Core.time - e.diedAt > CORPSE_TIME then E.Despawn(e, true) end
             else
                 e.state = ent and "live" or "away"     -- away = streamed out, comes back when you return
             end
+        end
+    end
+end
+
+---NPCs frozen or made invulnerable that the game has since removed are forgotten, so the lists do not
+---grow for a whole session. Our own spawns are left alone: they come back when you return to them.
+local function PruneMarked()
+    if next(E.frozen) == nil and next(E.godded) == nil then return end
+    local ours = {}
+    for _, e in ipairs(E.list) do ours[e.key] = true end
+    for key, id in pairs(E.frozen) do
+        if not ours[key] and not E.Resolve(id) then E.frozen[key] = nil end
+    end
+    for key, id in pairs(E.godded) do
+        if not ours[key] and not E.Resolve(id) then
+            pcall(function() Game.GetGodModeSystem():RemoveGodMode(id, gameGodModeType.Invulnerable, REASON) end)
+            E.godded[key] = nil
         end
     end
 end
@@ -603,6 +677,8 @@ function E.Update(dt)
         if not Core.Player() then
             E.queue = {}
             E.holding = nil
+        elseif Paused() then
+            E.holding = "waiting for the game to be unpaused"
         elseif smoothedDt > 1 / MIN_FPS then
             E.holding = "waiting for the frame rate to recover"
         elseif Core.time - lastSpawn >= SPAWN_INTERVAL then
@@ -610,24 +686,35 @@ function E.Update(dt)
             lastSpawn = Core.time
             local req = table.remove(E.queue, 1)
             local ok, created, why = pcall(CreateNow, req)
-            if not ok or not created then
-                E.stats.failed = E.stats.failed + 1
-                Core.Notify("Could not spawn " .. req.label .. ": " .. tostring(ok and why or created), "error")
+            if not ok then
+                -- A Lua error text helps nobody in a toast; the log keeps it.
+                Core.LogOnce("spawn " .. tostring(req.record) .. ": " .. tostring(created))
+                SpawnFailed(req.label, "the spawn call failed in this game version (details in the log)")
+            elseif not created then
+                SpawnFailed(req.label, tostring(why))
             end
         end
     else
         E.holding = nil
     end
 
+    ReportFailures()
     Core.Every("entities", 0.25, CheckTracked)
+    Core.Every("entities.prune", 5, PruneMarked)
 end
 
 ---A save was loaded: our spawns do not persist, so start clean and pick up anything still tagged as
 ---ours (that happens after a hot reload of the menu, when the world itself was not reloaded).
 function E.OnSession()
+    E.Unload()      -- whatever is still frozen or invulnerable from before is released, not just forgotten
     E.list, E.queue, E.frozen, E.godded = {}, {}, {}, {}
+    E.stats.spawned, E.stats.failed, E.stats.despawned = 0, 0, 0
     local sys = System()
     if not sys then return end
+    local squad = {}
+    pcall(function()
+        for _, id in ipairs(sys:GetTaggedIDs(TAG_SQUAD)) do squad[E.Key(id)] = true end
+    end)
     for kind, tag in pairs(TAG_KIND) do
         pcall(function()
             for _, id in ipairs(sys:GetTaggedIDs(tag)) do
@@ -639,8 +726,9 @@ function E.OnSession()
                         if name and name ~= "" then label = tostring(name) end
                     end)
                 end
-                table.insert(E.list, { id = id, key = E.Key(id), kind = kind, record = label, label = label,
-                    state = ent and "live" or "away", born = Core.time, opts = {} })
+                local key = E.Key(id)
+                table.insert(E.list, { id = id, key = key, kind = kind, record = label, label = label,
+                    state = ent and "live" or "away", born = Core.time, opts = squad[key] and { mode = "companion" } or {} })
             end
         end)
     end

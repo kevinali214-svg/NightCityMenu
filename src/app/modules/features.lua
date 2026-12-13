@@ -136,7 +136,11 @@ function Features.OnSession()
     local wanted = restore and Config.data.features or {}
     for _, f in ipairs(Features.list) do
         if f.enabled then
-            callHook(f, "enable", player)
+            -- Still on from before the load: put it back on the new player. If that fails, say so and show it off.
+            if not callHook(f, "enable", player) then
+                f.enabled = false
+                Core.Notify(f.name .. " could not be switched back on after loading.", "warn")
+            end
         elseif wanted[f.id] then
             Features.Set(f, true, true)
         end

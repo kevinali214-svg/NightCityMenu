@@ -28,14 +28,19 @@ end
 local function ApplyWeapon(f, player, itemId, on)
     local statsId = WeaponStatsId(player, itemId)
     if not statsId then return end
+    local apply = on and f.enabled
     if not f._mods then
-        f._mods = {}
+        -- Built only when they are about to go on, so they always carry the current slider values.
+        if not apply then return end
+        local list = {}
         for _, m in ipairs(f.modifiers()) do
             local mod = Core.StatModifier(m[1], m[2], m[3])
-            if mod then table.insert(f._mods, mod) end
+            if mod then table.insert(list, mod) end
         end
+        if #list == 0 then error("stats not available in this game version") end
+        f._mods = list
     end
-    Core.ApplyModifiers(statsId, f._mods, on and f.enabled)
+    Core.ApplyModifiers(statsId, f._mods, apply)
 end
 
 local equipHooked = false
@@ -481,7 +486,7 @@ function Combat.ApplyBuild(index)
         local f = Features.byId[id]
         if f then
             local want = type(build.features) == "table" and build.features[id] == true
-            if f.enabled and f.rebuild then f.rebuild() end      -- pick up the new slider values
+            if f.rebuild then f.rebuild() end      -- pick up the new slider values, also for toggles that are off
             if f.enabled ~= want then Features.Set(f, want, true) end
         end
     end
@@ -531,9 +536,9 @@ function Combat.DrawActions()
     DrawPowers()
     DrawBuilds()
     W.Section("Ammo")
-    if W.Button("+250 all ammo") then Combat.GiveAmmo(250) end
+    if W.Button("+250 all ammo") then Core.Defer("ammo", function() Combat.GiveAmmo(250) end) end
     ImGui.SameLine()
-    if W.Button("+1000 all ammo") then Combat.GiveAmmo(1000) end
+    if W.Button("+1000 all ammo") then Core.Defer("ammo", function() Combat.GiveAmmo(1000) end) end
     W.Dim("Handgun, rifle, shotgun and sniper ammo.")
 end
 

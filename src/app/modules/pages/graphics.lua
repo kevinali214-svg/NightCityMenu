@@ -25,11 +25,17 @@ local acc = { t = 0, n = 0, graphT = 0, statT = 0 }
 
 local bench = nil                      -- running benchmark: { left, label, sum, n, frames = {} }
 
-local function Percentile(sorted, p)
-    if #sorted == 0 then return 0 end
-    local i = math.max(1, math.min(#sorted, math.floor(#sorted * p + 0.5)))
-    return sorted[i]
+---"1% low": the frame rate of the slowest hundredth of the frames, averaged. The overlay and the
+---benchmark both use this, so their numbers mean the same thing. `slowestFirst` is sorted, longest first.
+local function LowOnePercent(slowestFirst)
+    local n = #slowestFirst
+    if n == 0 then return 0 end
+    local worst = math.max(1, math.floor(n * 0.01))
+    local sum = 0
+    for i = 1, worst do sum = sum + slowestFirst[i] end
+    return sum > 0 and worst / sum or 0
 end
+Graphics.LowOnePercent = LowOnePercent
 
 function Graphics.Update(dt)
     if not dt or dt <= 0 or dt > 1 then return end   -- ignore pauses / loading hitches
@@ -54,11 +60,10 @@ function Graphics.Update(dt)
 
         local sorted = {}
         for i = 1, count do sorted[i] = times[i] end
-        table.sort(sorted)
-        local slow = Percentile(sorted, 0.99)
-        stats.low1 = slow > 0 and 1 / slow or 0
-        stats.max = sorted[1] and 1 / sorted[1] or 0
-        stats.min = sorted[#sorted] and 1 / sorted[#sorted] or 0
+        table.sort(sorted, function(x, y) return x > y end)            -- slowest first
+        stats.low1 = LowOnePercent(sorted)
+        stats.min = sorted[1] and 1 / sorted[1] or 0
+        stats.max = sorted[#sorted] and 1 / sorted[#sorted] or 0
     end
 
     if bench then
@@ -142,12 +147,15 @@ local function Write(group, name, value)
     -- Values that are already right are left alone: re-writing a restart-required setting with the
     -- same value can still make the game ask for a restart. Second result: true when it changed.
     if r.kind == "bool" then
-        if r.value == (value == true) then return true, false end
-        r.var:SetValue(value == true)
+        -- Only a real true/false: text meant for a list must never switch a setting off by accident.
+        if type(value) ~= "boolean" then return false, "expects on/off" end
+        if r.value == value then return true, false end
+        r.var:SetValue(value)
     elseif r.kind == "list" then
         local idx
         if type(value) == "number" then
-            idx = value
+            idx = math.floor(value)
+            if idx < 0 or idx >= #r.options then return false, "option " .. idx .. " does not exist here" end
         elseif type(value) == "table" then            -- first choice that this game/PC offers
             for _, choice in ipairs(value) do
                 idx = FindOption(r.options, choice)
@@ -160,6 +168,8 @@ local function Write(group, name, value)
         if idx == r.index then return true, false end
         r.var:SetIndex(idx)
     elseif r.kind == "int" or r.kind == "float" then
+        if type(value) ~= "number" then return false, "expects a number" end
+        if type(r.min) == "number" and type(r.max) == "number" and r.max > r.min then value = math.max(r.min, math.min(r.max, value)) end
         if type(r.value) == "number" and type(value) == "number" and math.abs(r.value - value) < 0.0001 then return true, false end
         r.var:SetValue(value)
     else
@@ -197,7 +207,7 @@ function Graphics.Apply(silent)
             -- "restart required" prompt has been confirmed. Without it the game quietly drops them.
             local asked = pcall(function() ss:RequestNeedsRestartDialog() end)
             Core.Log("info", "Restart-required change: game prompt " .. (asked and "requested" or "NOT available") .. "; " .. FrameGenState())
-            Core.Notify("Close this overlay (~), CONFIRM the game's restart prompt, then restart the game.", "warn")
+            Core.Notify("Close the CET overlay, CONFIRM the game's restart prompt, then restart the game.", "warn")
         elseif reload then
             Core.Notify("Graphics applied. Some changes need a reload of the last save.", "warn")
         elseif not silent then
@@ -240,7 +250,7 @@ local SECTIONS = {
         { D, "WindowMode", "Window mode", readonly = true },
     } },
     { title = "Quality", rows = {
-        { P, "TextureQuality", "Texture quality", cost = "vram", tip = "High fits 8 GB VRAM. Changes need a restart." },
+        { P, "TextureQuality", "Texture quality", cost = "vram", tip = "The biggest user of video memory. Changes need a restart." },
         { A, "ScreenSpaceReflectionsQuality", "Screen space reflections", cost = "high", tip = "Ultra/Psycho cost a lot for little gain. High is the sweet spot." },
         { A, "VolumetricFogResolution", "Volumetric fog", cost = "high" },
         { A, "VolumetricCloudsQuality", "Volumetric clouds", cost = "high" },
@@ -260,13 +270,13 @@ local SECTIONS = {
         { A, "FacialTangentUpdates", "Improved facial lighting", cost = "low" },
         { "/gameplay/performance", "CrowdDensity", "Crowd density", cost = "cpu" },
     } },
-    { title = "Ray tracing", note = "Expensive on an RTX 4060 at this resolution: worth it only with DLSS + Frame Generation.", rows = {
+    { title = "Ray tracing", note = "The most expensive settings in the game. Needs a graphics card that supports ray tracing, and usually an upscaler.", rows = {
         { RT, "RayTracing", "Ray tracing", cost = "huge" },
         { RT, "RayTracedReflections", "RT reflections", cost = "high" },
         { RT, "RayTracedSunShadows", "RT sun shadows", cost = "medium" },
         { RT, "RayTracedLocalShadows", "RT local shadows", cost = "medium" },
         { RT, "RayTracedLighting", "RT lighting", cost = "high" },
-        { RT, "RayTracedPathTracing", "Path tracing", cost = "huge", tip = "Not playable on an RTX 4060 at 3440x1440." },
+        { RT, "RayTracedPathTracing", "Path tracing", cost = "huge", tip = "Extremely demanding: for top-end graphics cards only." },
     } },
     { title = "Post-processing", rows = {
         { B, "FieldOfView", "Field of view" },
@@ -279,16 +289,16 @@ local SECTIONS = {
     } },
 }
 
--- Balanced quality for an RTX 4060 (8 GB) at 3440x1440: DLSS Performance (Transformer), no frame generation,
--- the expensive-but-subtle effects lowered, everything you notice kept high. Raster only.
--- Measured 2026-12-12: 83 real FPS without frame generation vs 51 real (~100 shown) with it, so it is off here.
--- DLSS Balanced gave 70-80 FPS with dips to the mid-50s; the user chose DLSS Performance (98 FPS measured).
+-- Presets are written to suit any PC: every entry is applied only if this game and graphics card offer
+-- it, and a list of choices means "the first one that exists here" (DLSS on NVIDIA, else FSR, else XeSS).
+-- Balanced: upscaler on, no frame generation, the expensive-but-subtle effects lowered, the rest kept high.
+local UPSCALER = { "DLSS", "FSR", "XeSS" }
 local PRESETS = {
     {
         id = "balanced", name = "Balanced quality",
-        blurb = "RTX 4060 @ 3440x1440: DLSS Performance, no frame generation, high textures and shadows, costly effects trimmed.",
+        blurb = "Upscaling on (DLSS, FSR or XeSS, whichever your card has), no frame generation, high textures and shadows, costly effects trimmed. No ray tracing.",
         values = {
-            { P, "ResolutionScaling", "DLSS" }, { P, "DLSS", "Performance" }, { P, "DLSS_BackendPreset", "Transformer" },
+            { P, "ResolutionScaling", UPSCALER }, { P, "DLSS", "Performance" }, { P, "DLSS_BackendPreset", "Transformer" },
             { P, "DLSSFrameGen", false }, { P, "FrameGeneration", "Off" }, { P, "DynamicResolutionScaling", false },
             { D, "ReflexMode", "Enabled" }, { D, "VSync", "Off" }, { D, "MaximumFPS_OnOff", false },
             { P, "TextureQuality", "High" },
@@ -305,8 +315,8 @@ local PRESETS = {
     },
     {
         id = "quality", name = "Quality + RT reflections",
-        blurb = "Same as Balanced, with DLSS Quality and ray-traced reflections only. Much lower FPS (about 36 measured).",
-        base = "balanced",
+        blurb = "Balanced with a sharper upscaler mode and ray-traced reflections. Much lower FPS; needs a card that supports ray tracing.",
+        base = "balanced", needs = { RT, "RayTracing" },
         values = {
             { P, "DLSS", "Quality" }, { RT, "RayTracing", true }, { RT, "RayTracedReflections", true },
             { RT, "RayTracedSunShadows", false }, { RT, "RayTracedLocalShadows", false }, { RT, "RayTracedLighting", "Off" },
@@ -320,7 +330,7 @@ local PRESETS = {
             -- NVIDIA frame generation: with Windows GPU scheduling on, the "FrameGeneration" list offers
             -- "DLSS" and choosing "Off" there switches DLSSFrameGen back off. Without it the list only
             -- has Off/FSR3 and the DLSSFrameGen switch is all there is.
-            { P, "DLSSFrameGen", true }, { P, "FrameGeneration", { "DLSS", "Off" } },
+            { P, "DLSSFrameGen", true }, { P, "FrameGeneration", { "DLSS", "FSR", "Off" } },
             { P, "DLSS", "Performance" }, { A, "ScreenSpaceReflectionsQuality", "Medium" },
             -- Volumetric clouds have no "Low" in this game (Off/Medium/High/Ultra): Medium comes from the base.
             { A, "VolumetricFogResolution", "Low" },
@@ -356,8 +366,11 @@ local function Snapshot()
         local cur = Read(r[1], r[2])
         if cur then
             local v = cur.value
-            if cur.kind == "list" then v = cur.index end   -- restore lists by index: exact
-            table.insert(snap, { r[1], r[2], v })
+            local text = nil
+            -- Lists are restored by the option's text: the list itself can differ after a game update,
+            -- a driver change or a new graphics card, and then a remembered position would be wrong.
+            if cur.kind == "list" then v, text = cur.index, tostring(cur.value) end
+            table.insert(snap, { r[1], r[2], v, text })
         end
     end
     return snap
@@ -365,6 +378,12 @@ end
 
 function Graphics.ApplyPreset(id)
     Core.WithPlayer("Preset", function()
+        for _, p in ipairs(PRESETS) do
+            if p.id == id and p.needs and not Read(p.needs[1], p.needs[2]) then
+                Core.Notify(p.name .. " needs a setting this PC or game version does not offer. Nothing was changed.", "warn")
+                return
+            end
+        end
         if not Config.data.values.graphicsUndo then
             Config.data.values.graphicsUndo = Snapshot()   -- keep the very first snapshot (your own settings)
         end
@@ -394,12 +413,26 @@ function Graphics.Undo()
     local snap = Config.data.values.graphicsUndo
     if not snap then Core.Notify("Nothing to undo.", "warn") return end
     Core.Try("Undo graphics", function()
-        for _, v in ipairs(snap) do pcall(Write, v[1], v[2], v[3]) end
-        Graphics.Apply(true)
+        local failed = {}
+        for _, v in ipairs(snap) do
+            local ok, done = false, nil
+            if type(v[4]) == "string" then ok, done = pcall(Write, v[1], v[2], v[4]) end       -- by option text
+            if not (ok and done) then ok, done = pcall(Write, v[1], v[2], v[3]) end           -- older snapshots: by position
+            if not (ok and done) then failed[#failed + 1] = tostring(v[2]) end
+        end
+        if not Graphics.Apply(true) then
+            Core.Notify("The game did not accept the restore. Your saved settings are kept: try Undo again.", "error")
+            return
+        end
         Config.data.values.graphicsUndo = nil
         Config.data.values.graphicsPreset = nil
         Config.Touch()
-        Core.Notify("Your previous graphics settings are back.")
+        if #failed > 0 then
+            Core.Log("warn", "Undo could not restore: " .. table.concat(failed, ", "))
+            Core.Notify(string.format("Your previous graphics settings are back, except %d that this PC no longer offers (see log).", #failed), "warn")
+        else
+            Core.Notify("Your previous graphics settings are back.")
+        end
     end)
 end
 
@@ -409,6 +442,7 @@ end
 
 local BENCH_SECONDS = 20
 local benchName = ""
+local benchRuns = 0
 
 ---True when NVIDIA or FSR frame generation is really selected.
 local function FrameGenOn()
@@ -436,7 +470,8 @@ end
 
 function Graphics.StartBenchmark()
     if bench then return end
-    local n = #(Config.data.values.benchmarks or {}) + 1
+    benchRuns = benchRuns + 1
+    local n = benchRuns
     local label = benchName ~= "" and benchName or ("Run " .. n)
     bench = { left = BENCH_SECONDS, label = label, sum = 0, n = 0, frames = {}, settings = SettingsSummary() }
     Core.Notify("Benchmark started: play normally for " .. BENCH_SECONDS .. " s.", "info")
@@ -447,12 +482,9 @@ function Graphics.FinishBenchmark()
     bench = nil
     if not b or b.n == 0 then return end
     table.sort(b.frames, function(x, y) return x > y end)          -- slowest first
-    local worst = math.max(1, math.floor(#b.frames * 0.01))
-    local s = 0
-    for i = 1, worst do s = s + b.frames[i] end
     local result = {
         label = b.label, settings = b.settings, time = os.date("%H:%M"),
-        avg = b.n / b.sum, low1 = worst / s,
+        avg = b.n / b.sum, low1 = LowOnePercent(b.frames),
     }
     Config.data.values.benchmarks = Config.data.values.benchmarks or {}
     table.insert(Config.data.values.benchmarks, result)
@@ -509,7 +541,7 @@ function Graphics.DrawOverlay()
             ImGui.TextColored(lc[1], lc[2], lc[3], 1, string.format("1%% low %3.0f", stats.low1))
             ImGui.SameLine()
             W.Dim(string.format("min %.0f / max %.0f", stats.min, stats.max))
-            if fgCache.on then W.Dim(string.format("Frame Gen: ~%.0f shown", stats.fps * 2)) end
+            if fgCache.on then W.Dim("Frame Gen on: more frames are shown") end
             if v.fpsGraph ~= false and ImGui.PlotLines then
                 pcall(ImGui.PlotLines, "##fpsgraph", graph, #graph, 0, "", 0, math.max(60, stats.max * 1.1), 190, 40)
             end
@@ -532,6 +564,26 @@ local COST_COLORS = {
 }
 local COST_LABEL = { huge = "big FPS impact", high = "high cost", medium = "medium cost", low = "low cost", vram = "uses VRAM", cpu = "uses CPU" }
 
+local saveQueued = false
+
+---A row was changed by hand. The game is told on the next update, never while the overlay is being
+---drawn: changing render settings in the middle of a frame has crashed graphics drivers.
+local function Change(r, value)
+    Core.Defer(r[3], function()
+        local ok, info = pcall(Write, r[1], r[2], value)
+        if not ok or info == nil then return end
+        if Config.data.values.graphicsPreset then Config.data.values.graphicsPreset = nil; Config.Touch() end
+        -- Settings that take effect at once still have to reach the game's settings file.
+        if not saveQueued then
+            saveQueued = true
+            Core.After(2, "save graphics", function()
+                saveQueued = false
+                if not Pending() then SaveUserSettings() end
+            end)
+        end
+    end)
+end
+
 local function DrawRow(r)
     local cur = Read(r[1], r[2])
     if not cur then return end
@@ -551,18 +603,18 @@ local function DrawRow(r)
         W.Dim(Pretty(cur.value))
     elseif cur.kind == "bool" then
         local v, pressed = W.Switch(r[2], cur.value == true)
-        if pressed then Core.Try(r[3], function() cur.var:SetValue(v) end) end
+        if pressed then Change(r, v) end
     elseif cur.kind == "list" then
         local labels = {}
         for i, o in ipairs(cur.options) do labels[i] = Pretty(o) end
         local idx, changed = ImGui.Combo("##v", cur.index, labels, #labels)
-        if changed then Core.Try(r[3], function() cur.var:SetIndex(idx) end) end
+        if changed and type(idx) == "number" then Change(r, idx) end
     elseif cur.kind == "int" then
         local v, used = ImGui.SliderInt("##v", cur.value, cur.min or 0, cur.max or 100)
-        if used then Core.Try(r[3], function() cur.var:SetValue(v) end) end
+        if used and type(v) == "number" then Change(r, v) end
     elseif cur.kind == "float" then
         local v, used = ImGui.SliderFloat("##v", cur.value, cur.min or 0, cur.max or 1, "%.2f")
-        if used then Core.Try(r[3], function() cur.var:SetValue(v) end) end
+        if used and type(v) == "number" then Change(r, v) end
     else
         W.Dim(Pretty(cur.value))
     end
@@ -572,15 +624,16 @@ end
 local open = { ["Upscaling & frame generation"] = true }
 
 local function DrawPresets(now)
-    W.Section("One-click presets", "tuned for your RTX 4060 + 3440x1440 ultrawide")
+    W.Section("Presets", "each changes about 30 settings at once; click twice to confirm")
     local active = Config.data.values.graphicsPreset
     for _, p in ipairs(PRESETS) do
-        local pressed
-        if active == p.id then pressed = W.Primary(p.name .. "##preset", 250) else pressed = W.Button(p.name .. "##preset", 250) end
-        if pressed then Core.Defer("Preset", function() Graphics.ApplyPreset(p.id) end) end
+        if W.Confirm("preset" .. p.id, p.name .. (active == p.id and "  (active)" or ""), now, 250) then
+            Core.Defer("Preset", function() Graphics.ApplyPreset(p.id) end)
+        end
         ImGui.SameLine()
         W.Wrapped(p.blurb)
     end
+    W.Help("A preset only changes settings your PC offers, and skips the rest. Your own settings are saved first, so Undo brings them back. Texture quality changes need a game restart.")
     local hasUndo = Config.data.values.graphicsUndo ~= nil
     W.BeginDisabled(not hasUndo)
     if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Core.Defer("Undo graphics", Graphics.Undo) end
@@ -617,7 +670,8 @@ local function DrawBenchmark()
         if W.Button("Cancel##bench") then bench = nil end
     else
         ImGui.SetNextItemWidth(200)
-        benchName = ImGui.InputTextWithHint("##benchname", "Label (e.g. 'before preset')", benchName, 48)
+        local typed, edited = ImGui.InputTextWithHint("##benchname", "Label (e.g. 'before preset')", benchName, 48)
+        if edited and type(typed) == "string" then benchName = typed end
         ImGui.SameLine()
         if W.Primary("Run 20 s benchmark") then Graphics.StartBenchmark() end
         W.Dim("Stand in the same busy spot each time (e.g. a crowded street) for a fair comparison.")
@@ -658,14 +712,16 @@ function Graphics.Draw(now)
     local c = FpsColor(stats.fps)
     ImGui.TextColored(c[1], c[2], c[3], 1, string.format("%.0f FPS", stats.fps))
     ImGui.SameLine()
-    W.Dim(string.format("%.1f ms   1%% low %.0f   (game frames; Frame Generation shows about twice as many)", stats.ms, stats.low1))
+    W.Dim(string.format("%.1f ms   1%% low %.0f   (game frames; Frame Generation shows more)", stats.ms, stats.low1))
 
     DrawFpsSettings()
+    ImGui.PushID("top")
     DrawPendingBar()
+    ImGui.PopID()
     DrawPresets(now)
     DrawBenchmark()
 
-    W.Section("Live settings", "changes are staged; press Apply")
+    W.Section("Live settings", "some change at once; the rest wait until you press Apply")
     for _, s in ipairs(SECTIONS) do
         local isOpen = open[s.title]
         if ImGui.CollapsingHeader then
@@ -678,7 +734,9 @@ function Graphics.Draw(now)
             ImGui.Spacing()
         end
     end
+    ImGui.PushID("bottom")
     DrawPendingBar()
+    ImGui.PopID()
 end
 
 ---Writes every available option list to graphics_options.json (for tuning presets to this game version).

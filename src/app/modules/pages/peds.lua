@@ -48,6 +48,7 @@ end
 function Peds.Lock(id, label)
     Peds.target = { id = id, key = E.Key(id), label = label or "target" }
     Peds.info = nil
+    Core.timers.peds = nil      -- read the new target straight away instead of showing "not in the world"
 end
 
 function Peds.Unlock()

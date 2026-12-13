@@ -259,6 +259,10 @@ end
 Game = obj({
     GetPlayer = function() return state.playerPresent and player or nil end,
     GetStatPoolsSystem = function() return obj({ GetStatPoolValue = function() return 50 end }, "sps") end,
+    GetQuestsSystem = function() return obj({
+        GetFactStr = function(_, name) assert(type(name) == "string", "GetFactStr name") world.facts = world.facts or {} return world.facts[name] or 0 end,
+        SetFactStr = function(_, name, v) assert(type(name) == "string" and type(v) == "number", "SetFactStr args") world.facts = world.facts or {} world.facts[name] = v end,
+    }, "quests") end,
     GetTransactionSystem = function() return obj({ GetItemQuantity = function() return 123456 end }, "ts") end,
     GetTimeSystem = function() return obj({
         GetGameTime = function() return gameTime end,
@@ -416,7 +420,11 @@ TweakDB = obj({
 
 for _, n in ipairs({ "gamedataStatType", "gamedataStatPoolType", "gameStatModifierType", "gamedataProficiencyType",
                      "gamedataDevelopmentPointType", "telemetryLevelGainReason", "gameGodModeType", "RPGManager",
-                     "ItemID", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet", "TargetTrackingExtension" }) do
+                     "ItemID", "EulerAngles", "StatusEffectSystem", "ScriptedPuppet", "TargetTrackingExtension",
+                     "FocusForcedHighlightData", "ForceVisionApperanceEvent", "EFocusForcedHighlightType", "EFocusOutlineType",
+                     "EPriority", "AdjustTransformWithDurations", "PSMPostponedParameterScriptable", "Quaternion",
+                     "WorldTransform", "gamePSMUpperBodyStates", "gamestateMachineParameterAspect",
+                     "ItemModificationSystem", "InstallItemPart", "SwapItemPart", "RemoveItemPart" }) do
     _G[n] = magic(n)
 end
 TweakDBID = { new = function(s) return { value = tostring(s) } end }
@@ -606,7 +614,7 @@ end
 guarded("onOverlayOpen", events.onOverlayOpen)
 for i = 1, 10 do frame() end
 
-local pages = { "player", "combat", "progression", "inventory", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
+local pages = { "home", "player", "combat", "visuals", "progression", "inventory", "loot", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
@@ -839,6 +847,9 @@ do
         check(Console.output[#Console.output].text:find("too long", 1, true) ~= nil, "console: says why it stopped")
         print(string.format("endless-loop guard stopped the script after %.2f s", os.clock() - t0))
         check(Console.Execute("return 7") == true and Console.output[#Console.output].text == "7", "console: works again after the guard fired")
+        -- A script that catches the guard's error and loops on must still be stopped.
+        check(Console.Execute("while true do pcall(function() while true do end end) end") == false, "console: a loop that swallows errors is stopped too")
+        check(Console.Execute("return 8") == true and Console.output[#Console.output].text == "8", "console: works again after a swallowing loop")
     else
         check(BARE, "the runaway-script guard is only missing in the bare profile")
     end
@@ -1324,6 +1335,191 @@ if not CHAOS then
     local mp = world.mounts
     local okSeat = pcall(E.EnterVehicle, fakeEntity({ hash = 5003 }, "vehicle", "Vehicle.v_fake_4").handle, "seat_front_right")
     check(okSeat == false and world.mounts == mp, "the mock rejects a seat it does not know (passenger seat is passed through)")
+
+    -- Doors, lights, horn, radio: with no vehicle around these warn, with the mock's vehicle they must not throw
+    V.Doors(true); V.Windows(false); V.Lights(true); V.Horn(); V.Radio(true); V.NextStation(); V.Station(3); V.Station(99)
+    for i = 1, 4 do frame(0.6) end
+    check(#V.STATIONS == 15, "the radio station list has the game's 15 stations")
+
+    -- Jump styles exclude each other
+    F.Set("doublejump", true, true); F.Set("chargejump", true, true)
+    check(F.byId.chargejump.enabled and not F.byId.doublejump.enabled, "charged jump switches double jump off")
+    F.Set("doublejump", true, true)
+    check(F.byId.doublejump.enabled and not F.byId.chargejump.enabled, "double jump switches charged jump off")
+    F.Set("doublejump", false, true); F.Set("airdash", true, true); F.Set("airdash", false, true)
+    F.Set("xpmult", true, true); F.Set("xpmult", false, true)
+
+    -- Config: a hand-edited file is made safe, an unreadable one is kept aside, Reset keeps the player's own data
+    do
+        local Cfg, CoreM = M("modules/config"), M("modules/core")
+        local live = Cfg.data
+        local had = io.open("config.json", "r")
+        local original = had and had:read("*a") or nil
+        if had then had:close() end
+
+        writeFile("config.json", '{"schema":3,"settings":{"theme":"x","fontScale":9,"hudCorner":7},"values":{"flySpeed":"20","damageMultiplier":0,"lootCount":500},'
+            .. '"locations":[{"name":"ok","x":1,"y":2,"z":3},{"name":"broken","x":"a"},{"x":4,"y":5,"z":6}],"snippets":5}')
+        local d = Cfg.Load()
+        check(d.settings.theme == 8 and d.settings.fontScale == 1.5 and d.settings.hudCorner == 3, "config: bad settings are replaced or clamped")
+        check(d.values.flySpeed == 15 and d.values.damageMultiplier == 1 and d.values.lootCount == 30, "config: bad values are replaced or clamped")
+        check(#d.locations == 2 and d.locations[2].name == "Location 2", "config: unusable locations are dropped, missing names filled in")
+        check(type(d.snippets) == "table", "config: a section of the wrong type is replaced")
+        check(Cfg.loadError == nil, "config: a readable file is not reported as broken")
+
+        writeFile("config.json", '{"settings": {"theme": 3,')
+        Cfg.Load()
+        check(type(Cfg.loadError) == "string", "config: an unreadable file is reported")
+        local bad = io.open("config.bad.json", "r")
+        check(bad ~= nil and bad:read("*a") == '{"settings": {"theme": 3,', "config: an unreadable file is kept as config.bad.json")
+        if bad then bad:close() end
+        os.remove("config.bad.json")
+
+        -- A save goes through a temporary file and leaves the previous file as a backup to fall back on
+        Cfg.data = Cfg.Load()
+        Cfg.data.values.flySpeed = 31; check(Cfg.Save(), "config: saving works")
+        Cfg.data.values.flySpeed = 32; check(Cfg.Save(), "config: saving twice works")
+        check(readAll("config.json"):find('"flySpeed":32', 1, true) ~= nil, "config: the newest save is the config file")
+        check(readAll("config.bak.json"):find('"flySpeed":31', 1, true) ~= nil, "config: the save before it is kept as the backup")
+        check(io.open("config.tmp.json", "r") == nil, "config: no temporary file is left behind")
+        writeFile("config.json", '{"values": {"flySp')
+        local restored = Cfg.Load()
+        check(restored.values.flySpeed == 31, "config: an unreadable file falls back to the backup")
+        check(type(Cfg.loadError) == "string" and Cfg.loadError:find("copy from before", 1, true) ~= nil, "config: falling back to the backup is reported")
+        os.remove("config.json")
+        check(Cfg.Load().values.flySpeed == 31 and Cfg.loadError == nil, "config: a missing file with a backup (interrupted save) uses the backup quietly")
+        os.remove("config.bad.json"); os.remove("config.bak.json")
+
+        Cfg.data = live
+        CoreM.config = live
+        Cfg.loadError = nil
+        if original then writeFile("config.json", original) else os.remove("config.json") end
+
+        local locs, same = #live.locations, live
+        table.insert(live.locations, { name = "keep me", x = 1, y = 2, z = 3, yaw = 0 })
+        live.values.flySpeed = 99
+        Cfg.Reset()
+        check(Cfg.data == same and CoreM.config == same, "config: Reset keeps the same table, so nothing holds a stale copy")
+        check(Cfg.data.values.flySpeed == 15 and Cfg.data.schema == 3, "config: Reset restores defaults and the current schema")
+        check(#Cfg.data.locations == locs + 1, "config: Reset keeps saved locations")
+        table.remove(Cfg.data.locations)
+    end
+
+    -- Spawner: separate requests do not share a spot
+    if not BARE then
+        local E3 = M("modules/entities")
+        local before = #E3.queue
+        if E3.Request("npc", "Character.Judy", "a", {}, 1) and E3.Request("npc", "Character.Judy", "b", {}, 1) then
+            check(E3.queue[#E3.queue].slot ~= E3.queue[#E3.queue - 1].slot, "spawner: two requests get different slots")
+        end
+        for i = #E3.queue, before + 1, -1 do table.remove(E3.queue, i) end
+    end
+
+    -- Stop time and slow motion exclude each other; body bonuses and cooldown toggles switch cleanly
+    F.Set("slowmo", true, true); F.Set("stoptime", true, true)
+    check(F.byId.stoptime.enabled and not F.byId.slowmo.enabled, "stop time switches slow motion off")
+    F.Set("slowmo", true, true)
+    check(F.byId.slowmo.enabled and not F.byId.stoptime.enabled, "slow motion switches stop time off")
+    F.Set("slowmo", false, true)
+    for _, id in ipairs({ "bonushealth", "bonusarmor", "bonusram", "hackcooldown", "cwcooldown" }) do
+        F.Set(id, true, true); frame(0.02)
+        check(F.byId[id].enabled, id .. " switches on")
+        F.Set(id, false, true)
+    end
+    cfg.settings.hudInfo = true
+    for i = 1, 20 do frame(0.02) end
+    cfg.settings.hudInfo = false
+
+    -- Aim & ESP: the projection maths, and the three toggles running over the street without an error
+    local VZ = M("modules/pages/visuals")
+    local c = VZ.camera
+    c.x, c.y, c.z, c.fx, c.fy, c.fz, c.rx, c.ry, c.rz, c.ux, c.uy, c.uz = 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1
+    c.sw, c.sh, c.scale = 1920, 1080, 1000
+    local px, py = VZ.Project(0, 10, 0)
+    check(px == 960 and py == 540, "a point straight ahead lands in the middle of the screen")
+    px, py = VZ.Project(1, 10, 1)
+    check(px == 1060 and py == 440, "right of the camera is right on screen, above it is up")
+    check(VZ.Project(0, -5, 0) == nil, "a point behind the camera is not drawn")
+    for _, bone in ipairs(VZ.BONES) do
+        local a, b = false, false
+        for _, j in ipairs(VZ.JOINTS) do a = a or j == bone[1]; b = b or j == bone[2] end
+        check(a and b, "skeleton line " .. bone[1] .. "-" .. bone[2] .. " joins two known joints")
+    end
+    for _, id in ipairs(BARE and { "aimbot", "chams" } or { "aimbot", "esp", "chams" }) do F.Set(id, true, true) end
+    cfg.values.aimMode, cfg.values.espWho, cfg.values.chamsWho = 2, 2, 2
+    for i = 1, 40 do frame(0.05) end
+    if not BARE then check(F.byId.esp.enabled, "ESP stays on while it draws") end
+    check(F.byId.aimbot.enabled, "the aimbot stays on while it runs")
+    for _, id in ipairs({ "aimbot", "esp", "chams" }) do F.Set(id, false, true) end
+    check(VZ.aim.held == false, "the aimbot gives the camera back when it is switched off")
+    cfg.values.aimMode, cfg.values.espWho, cfg.values.chamsWho = 1, 1, 1
+
+    -- Loot: pools, tiers and the editor's guards
+    local LT = M("modules/pages/loot")
+    local INV = M("modules/pages/inventory")
+    local cat = INV.Catalogue()
+    local savedItems, savedState = cat.items, cat.state
+    cat.items = {
+        { tdbid = TweakDBID.new("Items.w1"), sid = "Items.w1", name = "Test rifle", type = "Wea_Rifle", quality = "Rare", search = "test rifle" },
+        { tdbid = TweakDBID.new("Items.q1"), sid = "Items.q1", name = "Quest gun", type = "Wea_Handgun", quality = "Rare", quest = true, search = "quest gun" },
+        { tdbid = TweakDBID.new("Items.c1"), sid = "Items.c1", name = "Test jacket", type = "Clo_OuterChest", quality = "Epic", search = "test jacket" },
+        { tdbid = TweakDBID.new("Items.p1"), sid = "Items.p1", name = "Test scope", type = "Prt_Scope", quality = "Common", search = "test scope", slots = { scope = true } },
+        { tdbid = TweakDBID.new("Items.k1"), sid = "Items.k1", name = "Keycard", type = "Gen_Keycard", quality = "Common", search = "keycard" },
+    }
+    cat.state = "ready"
+    check(#LT.Pool(1, 1) == 3, "anything: weapons, clothing and parts, but no quest items or keycards (" .. #LT.Pool(1, 1) .. ")")
+    check(#LT.Pool(2, 1) == 1 and LT.Pool(2, 1)[1].name == "Test rifle", "weapons only, quest gun left out")
+    check(#LT.Pool(3, 5) == 1 and #LT.Pool(3, 2) == 0, "rarity narrows the pool")
+    cfg.values.lootKind, cfg.values.lootRarity, cfg.values.lootTier = 1, 1, 8
+    LT.Give(6); frame(0.02)
+    check(#LT.last == 6, "six items rolled and given (" .. #LT.last .. ")")
+    LT.Drop(4); frame(0.02)
+    check(#LT.last == 4, "four items rolled for a drop")
+    cfg.values.lootKind, cfg.values.lootRarity = 4, 1
+    LT.Give(3); frame(0.02)                                        -- nothing matches: a warning, not an error
+    check(#LT.PartsFor({ key = "scope" }, "") == 1 and #LT.PartsFor({ key = "muzzle" }, "") == 0, "parts are matched to their slot")
+    check(#LT.PartsFor({ key = "scope" }, "zzz") == 0, "the part search filters by name")
+    LT.SetTier(5); LT.Install(1, cat.items[4]); LT.RemovePart(1); frame(0.02)   -- nothing selected: ignored
+    LT.SelectInHand(); LT.LoadMine(); frame(0.02); frame(0.5)
+    LT.SetTier(1); LT.SetTier(99); LT.SetTier(8); frame(0.02)
+    cfg.values.lootKind, cfg.values.lootTier = 1, 1
+    cfg.settings.lastPage = "loot"; for i = 1, 6 do frame(0.02) end
+    cat.items, cat.state = savedItems, savedState
+
+    -- Quest facts
+    local PR = M("modules/pages/progression")
+    check(PR.GetFact("ncm_test_fact") == 0, "a fact that was never set reads 0")
+    PR.SetFact("ncm_test_fact", 3.7); frame(0.02)
+    check(PR.GetFact("ncm_test_fact") == 3, "a fact is set to a whole number")
+    PR.SetFact("", 1); PR.SetFact("ncm_test_fact", "x"); PR.ReadFact(""); PR.ReadFact("ncm_test_fact"); frame(0.02)
+    check(PR.GetFact("ncm_test_fact") == 3 and PR.GetFact("") == nil, "empty names and non-numbers are ignored")
+
+    -- Money buttons act on the next update; zero and non-numbers do nothing
+    PR.AddMoney(0); PR.AddMoney("x"); PR.AddMoney(500); PR.AddMoney(-200); frame(0.02)
+
+    -- One meaning of "1% low" for the overlay and the benchmark: the slowest hundredth of frames, averaged
+    do
+        local G = M("modules/pages/graphics")
+        check(math.abs(G.LowOnePercent({ 0.1, 0.01, 0.01 }) - 10) < 1e-6, "1% low: at least the slowest frame counts")
+        local frames = { 0.05, 0.03 }
+        for i = 3, 200 do frames[i] = 0.01 end
+        check(math.abs(G.LowOnePercent(frames) - 25) < 1e-6, "1% low: averages the slowest 1% of frames")
+        check(G.LowOnePercent({}) == 0, "1% low: no frames gives 0")
+    end
+
+    -- NPCs frozen or made invulnerable that no longer exist are forgotten
+    if not BARE then
+        local E4 = M("modules/entities")
+        E4.frozen["gone"] = { hash = 987654321 }
+        E4.godded["gone"] = { hash = 987654321 }
+        for i = 1, 12 do frame(0.5) end
+        check(E4.frozen["gone"] == nil and E4.godded["gone"] == nil, "entities: marks on NPCs the game removed are pruned")
+    end
+
+    -- The aimbot and ESP keep a measured cost
+    do
+        local Vz = M("modules/pages/visuals")
+        check(type(Vz.perf) == "table" and Vz.perf.esp and Vz.perf.aim and Vz.perf.track, "visuals: cost meters exist")
+    end
 
     -- Self effects
     local P = M("modules/pages/player")

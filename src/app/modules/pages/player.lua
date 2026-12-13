@@ -48,12 +48,13 @@ end
 local function ModifierFeature(def)
     local mods = nil
     local function build()
-        mods = {}
+        local list = {}
         for _, m in ipairs(def.modifiers()) do
             local mod = Core.StatModifier(m[1], m[2], m[3])
-            if mod then table.insert(mods, mod) end
+            if mod then table.insert(list, mod) end
         end
-        if #mods == 0 then error("stats not available in this game version") end
+        if #list == 0 then error("stats not available in this game version") end
+        mods = list     -- only kept when it is usable, so a failed build is tried again next time
     end
 
     def.enable = function(player)
@@ -120,6 +121,7 @@ ModifierFeature({
     name = "Infinite stamina",
     desc = "Sprint, dodge, slide and swing melee without ever running dry.",
     modifiers = function() return { { "CanIgnoreStamina", "Additive", 1 } } end,
+    tick = 0.1,
     update = function(player) Core.RefillPools(player, { "Stamina" }) end,
 })
 
@@ -156,6 +158,29 @@ ModifierFeature({
     name = "No fall damage",
     desc = "Falls deal no damage. A drop from extreme height can still be fatal: use Invulnerability for those.",
     modifiers = function() return { { "FallDamageReduction", "Additive", 100 } } end,
+})
+
+-- The leg-cyberware jumps, without the cyberware. The game uses one or the other, so they exclude each other.
+local function JumpStyle(id, other, name, stat, desc)
+    ModifierFeature({
+        id = id, page = "player", group = "Movement", name = name, desc = desc,
+        modifiers = function() return { { stat, "Additive", 1 } } end,
+        afterApply = function(_, on)
+            local o = Features.byId[other]
+            if on and o and o.enabled then Features.Set(o, false, true) end
+        end,
+    })
+end
+JumpStyle("doublejump", "chargejump", "Double jump", "HasDoubleJump",
+    "Jump again in mid-air, as with Reinforced Tendons. Switches Charged jump off.")
+JumpStyle("chargejump", "doublejump", "Charged jump", "HasChargeJump",
+    "Hold Jump to charge a much higher leap, as with Fortified Ankles. Switches Double jump off.")
+
+ModifierFeature({
+    id = "airdash", page = "player", group = "Movement",
+    name = "Air dash",
+    desc = "Dash while in the air, as with the Air Dash perk.",
+    modifiers = function() return { { "HasDodgeAir", "Additive", 1 } } end,
 })
 
 -- Noclip: the player is moved by teleporting a little every frame, in the direction the camera
@@ -271,6 +296,7 @@ Features.Define({
     id = "ram", page = "player", group = "Cyberware & items",
     name = "Infinite RAM",
     desc = "RAM refills instantly, so quickhacks can be chained back to back.",
+    tick = 0.1,
     update = function(player) Core.RefillPools(player, { "Memory" }) end,
 })
 
@@ -279,6 +305,7 @@ Features.Define({
     id = "charges", page = "player", group = "Cyberware & items",
     name = "Infinite charges",
     desc = "Healing items, grenades, Projectile Launch System, optical camo and Face-plate always recharge.",
+    tick = 0.25,
     update = function(player)
         Core.RefillPools(player,
             { "HealingItemsCharges", "GrenadesCharges", "ProjectileLauncherCharges", "CWMaskCharges", "OpticalCamoCharges" },
@@ -318,6 +345,45 @@ carry.draw = function()
     if ImGui.SmallButton("Apply##carry") then carry.rebuild() end
 end
 
+ModifierFeature({
+    id = "hackcooldown", page = "player", group = "Cyberware & items",
+    name = "No quickhack cooldowns",
+    desc = "Quickhacks are ready again as soon as they are used.",
+    modifiers = function() return { { "QuickhacksCooldownReduction", "Additive", 1 } } end,
+})
+
+ModifierFeature({
+    id = "cwcooldown", page = "player", group = "Cyberware & items",
+    name = "No cyberware cooldowns",
+    desc = "Sandevistan, Berserk and other cyberware with a cooldown are ready again straight away.",
+    modifiers = function()
+        return {
+            { "CyberwareCooldownReduction", "Additive", 1 },
+            { "TimeDilationSandevistanCooldownReduction", "Additive", 1 },
+            { "BerserkCooldownReduction", "Additive", 1 },
+        }
+    end,
+})
+
+-- Body: flat bonuses to the player's own stats --------------------------------------------------------
+
+local function BonusFeature(id, name, desc, stat, key, min, max, fmt, pool)
+    local f
+    f = ModifierFeature({
+        id = id, page = "player", group = "Body", name = name, desc = desc,
+        modifiers = function() return { { stat, "Additive", Config.data.values[key] } } end,
+        afterApply = function(player, on)
+            if on and pool then pcall(Core.RefillPools, player, { pool }) end
+        end,
+    })
+    f.draw = function() Player.TuneSlider(f, "##" .. id, key, min, max, fmt, true) end
+    return f
+end
+
+BonusFeature("bonushealth", "Bonus health", "Adds to your maximum health.", "Health", "bonusHealth", 50, 5000, "+%d health", "Health")
+BonusFeature("bonusarmor", "Bonus armor", "Adds armor, so every hit does less damage.", "Armor", "bonusArmor", 50, 5000, "+%d armor")
+BonusFeature("bonusram", "Bonus RAM", "Adds to your maximum RAM (needs a cyberdeck to be of use).", "Memory", "bonusRam", 1, 60, "+%d RAM", "Memory")
+
 -- Stealth & senses ----------------------------------------------------------------------------------
 
 ModifierFeature({
@@ -355,6 +421,10 @@ Features.Define({
     tick = 1,
     update = function()
         local E = require("modules/entities")
+        -- Forget NPCs that are gone, so the list stays small and one that comes back is outlined again.
+        for key, id in pairs(tagged) do
+            if not E.Resolve(id) then tagged[key] = nil end
+        end
         for _, npc in ipairs(E.NPCsAround(50, 40)) do
             local id = npc:GetEntityID()
             local key = E.Key(id)
@@ -517,9 +587,9 @@ end
 
 function Player.DrawActions()
     W.Section("Quick actions")
-    if W.Primary("Heal", 120) then Player.Heal() end
+    if W.Primary("Heal", 120) then Core.Defer("heal", Player.Heal) end
     ImGui.SameLine()
-    if W.Button("Refill everything", 160) then Player.RefillAll() end
+    if W.Button("Refill everything", 160) then Core.Defer("refill", Player.RefillAll) end
     ImGui.SameLine()
     if W.Button("Quick save", 120) then Player.QuickSave() end
     DrawSelfEffects()
@@ -530,9 +600,9 @@ function Player.DrawActions()
     local stars, used = ImGui.SliderInt("Stars##wanted", v.wantedStars, 1, 5)
     if used then v.wantedStars = stars; Config.Touch() end
     ImGui.SameLine()
-    if W.Button("Set##wanted") then Player.SetWanted(v.wantedStars) end
+    if W.Button("Set##wanted") then local n = v.wantedStars; Core.Defer("wanted level", function() Player.SetWanted(n) end) end
     ImGui.SameLine()
-    if W.Primary("Clear##wanted") then Player.SetWanted(0) end
+    if W.Primary("Clear##wanted") then Core.Defer("clear wanted", function() Player.SetWanted(0) end) end
     W.Dim(string.format("Current heat: %d star(s)", Core.cache.heat or 0))
 end
 

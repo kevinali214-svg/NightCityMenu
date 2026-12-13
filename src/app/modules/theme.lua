@@ -65,9 +65,40 @@ Theme.palettes = {
         border = hex("FFFFFF", 0.07), text = hex("E2F2EE"), dim = hex("7B928D"),
         onAccent = hex("06110E"),
     },
+    -- Version 2 looks: sharper, higher contrast, two-colour accents for gradients and glow.
+    {
+        name = "Edgerunner",
+        accent = hex("00E5FF"), accent2 = hex("FF2A8A"), danger = hex("FF4058"),
+        bg = hex("06080E", 0.97), panel = hex("0C1019"), raised = hex("172032"),
+        border = hex("00E5FF", 0.16), text = hex("E8F3FF"), dim = hex("7C8AA3"),
+        onAccent = hex("03141A"),
+    },
+    {
+        name = "Arasaka",
+        accent = hex("F2233B"), accent2 = hex("FFC857"), danger = hex("FF7A1A"),
+        bg = hex("080607", 0.97), panel = hex("110C0E"), raised = hex("21161A"),
+        border = hex("F2233B", 0.20), text = hex("F5ECEC"), dim = hex("9A8588"),
+        onAccent = hex("FFFFFF"),
+    },
+    {
+        name = "Synthwave",
+        accent = hex("FF4FD8"), accent2 = hex("36E0FF"), danger = hex("FF5A5A"),
+        bg = hex("0B0614", 0.97), panel = hex("130B22"), raised = hex("221538"),
+        border = hex("FF4FD8", 0.18), text = hex("F3E8FF"), dim = hex("9483B0"),
+        onAccent = hex("1A0522"),
+    },
+    {
+        name = "Night City Gold",
+        accent = hex("FCEE0A"), accent2 = hex("00E5FF"), danger = hex("FF2A4F"),
+        bg = hex("08090C", 0.97), panel = hex("0F1116"), raised = hex("1C1F29"),
+        border = hex("FCEE0A", 0.18), text = hex("EEEBDD"), dim = hex("8B8D96"),
+        onAccent = hex("0A0A0A"),
+    },
 }
 
-Theme.DEFAULT = 5       -- Midnight Blue
+Theme.DEFAULT = 8       -- Edgerunner
+Theme.effects = true    -- gradients, glow and animation (Settings > Appearance)
+Theme.opacity = 0.97    -- of the main window's background
 Theme.spacingY = 8      -- vertical item spacing pushed below (cards measure their height with it)
 
 Theme.current = Theme.palettes[Theme.DEFAULT]
@@ -113,7 +144,7 @@ function Theme.Push()
     local p = Theme.current
     pushedColors, pushedVars = 0, 0
 
-    col(ImGuiCol.WindowBg, p.bg)
+    col(ImGuiCol.WindowBg, { p.bg[1], p.bg[2], p.bg[3], Theme.opacity })
     col(ImGuiCol.ChildBg, p.panel, 0.0)
     col(ImGuiCol.PopupBg, p.panel)
     col(ImGuiCol.Border, p.border)
@@ -152,18 +183,19 @@ function Theme.Push()
     col(ImGuiCol.TableRowBgAlt, p.raised, 0.35)
     col(ImGuiCol.TextSelectedBg, p.accent, 0.35)
 
-    var(ImGuiStyleVar.WindowRounding, 12)
-    var(ImGuiStyleVar.ChildRounding, 10)
-    var(ImGuiStyleVar.FrameRounding, 6)
-    var(ImGuiStyleVar.GrabRounding, 6)
-    var(ImGuiStyleVar.PopupRounding, 8)
+    var(ImGuiStyleVar.WindowRounding, 8)
+    var(ImGuiStyleVar.ChildRounding, 6)
+    var(ImGuiStyleVar.FrameRounding, 4)
+    var(ImGuiStyleVar.GrabRounding, 3)
+    var(ImGuiStyleVar.PopupRounding, 6)
     var(ImGuiStyleVar.ScrollbarRounding, 8)
-    var(ImGuiStyleVar.TabRounding, 6)
+    var(ImGuiStyleVar.TabRounding, 4)
     var(ImGuiStyleVar.ScrollbarSize, 8)
+    var(ImGuiStyleVar.GrabMinSize, 12)
     var(ImGuiStyleVar.WindowBorderSize, 1)
     var(ImGuiStyleVar.ChildBorderSize, 1)   -- 0 would also remove the padding of child windows
     var(ImGuiStyleVar.FrameBorderSize, 0)
-    var(ImGuiStyleVar.WindowPadding, 12, 12)
+    var(ImGuiStyleVar.WindowPadding, 14, 14)
     var(ImGuiStyleVar.FramePadding, 10, 6)
     var(ImGuiStyleVar.ItemSpacing, 8, Theme.spacingY)
 end
