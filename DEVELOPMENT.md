@@ -1,0 +1,59 @@
+# Night City Menu — development notes
+
+```
+src/loader/init.lua   the loader: the only file CET loads. Rarely changes.
+src/app/              the menu itself. Everything here hot-reloads in the running game.
+tools/test.ps1        compile with LuaJIT + runs in a mock CET: 9 environment profiles (see below)
+tools/deploy.ps1      test, then copy into the game (only if tests pass)
+tools/watch.ps1       deploy automatically on every save in src/
+tools/mockcet.lua     the mock CET environment used by test.ps1
+tools/package.ps1     test, then build dist/NightCityMenu-<version>.zip for release (no config, no logs, release flag set)
+```
+
+## Live workflow
+1. `powershell -ExecutionPolicy Bypass -File tools\watch.ps1` (leave it running)
+2. Start the game, load a save, open the CET overlay (`~`).
+3. Edit anything under `src/app/`. On save: tests run → deploy → the menu swaps to the new build
+   about a second later, with your enabled toggles restored. A toast says "Hot reloaded build N".
+
+If tests fail, nothing is deployed and the game keeps the last good build. If a build somehow fails
+to load in the game, the loader keeps the previous build running and shows the error.
+
+## Rules for app code
+- Use the injected `require`, `registerForEvent`, `registerHotkey`, `Observe*`, `Override`: they are
+  proxies from the loader. Never call CET's originals directly from app code.
+- Register Observe/Override in `onInit` (Features `init` hooks). Hotkeys at load time.
+- A hotkey ID that did not exist when the game started needs CET "Reload All Mods" once.
+- Changes to `src/loader/` also need "Reload All Mods" once (deploy.ps1 tells you).
+- Every feature's `disable` must fully undo its `enable`: hot reload relies on it.
+
+## Working on the menu
+- Edit only `src/`. After changes run `tools\deploy.ps1` (or rely on a running `watch.ps1`).
+- Other mods are read for game API names only; no code is copied from them.
+
+## Stability rules (added with the spawner / NPC control / Lua console)
+- Draw through `local ImGui = require("modules/gui")`, never the global `ImGui`. The guarded layer
+  remembers every open scope (windows, children, tables, IDs, colours, style vars). `UI.Guard(label, fn)`
+  runs a draw function protected and closes whatever it left open, so a Lua error in one page cannot
+  leave ImGui unbalanced. The whole `onDraw` is wrapped the same way.
+- Entities are remembered by ID, never by handle (`modules/entities.lua`). Look the handle up again
+  with `E.Resolve(id)` every time; a despawned or streamed-out entity is then simply nil.
+- Anything that changes the world from a button runs through `Core.Defer` (next game update), not
+  while the overlay is being drawn.
+- Spawns go through `E.Request`: queued, one per 0.3 s, capped (settings + hard caps), paused while
+  the frame rate is very low, deleted again if they never appear. Spawns are not persisted in saves.
+- `W.BeginDisabled(cond)` / `W.EndDisabled()` keep their own stack; never pass the condition twice.
+- The Lua console only runs text typed into it or snippets saved from it. Do not add file loading,
+  auto-run or any channel that lets something other than the person at the keyboard supply code.
+
+## Test profiles (`tools\test.ps1`, `-Only <name>` for one)
+| profile | what it simulates |
+|---|---|
+| full | every page, button, toggle and hotkey; spawner, NPC control and console scenarios; hot reload of good and broken builds |
+| bare | no Codeware, older ImGui without draw lists / BeginDisabled / multiline input, no debug library |
+| narrow | 150 px of content width, 1280x720 screen |
+| chaos (5 seeds) | 12% of all game API calls throw at random: nothing may reach the loader, ImGui must end every frame balanced |
+| stress | 20,000 items, 6,000 characters, 1,500 vehicles; 1,440 frames clicking everything with spawn spam; frame time and memory checked |
+
+API reference for NPC / vehicle calls: the installed Appearance Menu Mod (read for which game
+functions exist and how they are called on this patch; no code copied).
