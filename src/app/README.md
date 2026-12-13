@@ -23,7 +23,7 @@ that folder.
 - **Combat**: infinite ammo, no recoil, fire rate, extra projectiles, bigger magazine, fast reload, bullet effects,
   always critical, one-hit kills, damage multiplier, kill and freeze auras, aim powers, weapon builds
 - **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
-  distance, health, snaplines), chams
+  distance, health, snaplines, off-screen arrows), chams, radar, custom crosshair
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, quest facts
 - **Inventory**: give any item in the game: search, categories, favourites, give by TweakDB ID
 - **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
@@ -35,7 +35,7 @@ that folder.
 - **Spawner** and **NPC Control**: spawn NPCs and vehicles, squads; command, befriend, freeze or remove NPCs
 - **Graphics**: FPS counter, live graphics settings, presets
 - **Lua Console**: run your own Lua against the game
-- **Settings**: themes, text size, window opacity, effects, toasts, HUD, diagnostics
+- **Settings**: themes, text size, window opacity, effects, toasts, HUD, profiles (the whole setup under a name), diagnostics
 
 ## Hotkeys
 Every toggle and most quick actions can be bound in the CET overlay -> Bindings, under Night City Menu.

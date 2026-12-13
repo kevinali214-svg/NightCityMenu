@@ -1453,6 +1453,56 @@ if not CHAOS then
     check(VZ.aim.held == false, "the aimbot gives the camera back when it is switched off")
     cfg.values.aimMode, cfg.values.espWho, cfg.values.chamsWho = 1, 1, 1
 
+    -- Radar, crosshair and off-screen arrows draw without errors in every shape and corner
+    do
+        local px, py = VZ.RadarPoint(0, 30, 0, 1, 90, 60)
+        check(math.abs(px) < 1e-6 and math.abs(py + 45) < 1e-6, "radar: someone straight ahead is straight up, halfway out at half the range")
+        px, py = VZ.RadarPoint(30, 0, 0, 1, 90, 60)
+        check(math.abs(px - 45) < 1e-6 and math.abs(py) < 1e-6, "radar: someone to the right is on the right")
+        px, py = VZ.RadarPoint(0, -500, 0, 1, 90, 60)
+        check(math.abs(py - 86) < 1e-6, "radar: someone out of range sits on the rim")
+        if not BARE then
+            F.Set("radar", true, true); F.Set("crosshair", true, true); F.Set("esp", true, true)
+            cfg.values.espArrows = true
+            for corner = 1, 4 do
+                cfg.values.radarCorner, cfg.values.crossStyle = corner, corner
+                for i = 1, 6 do frame(0.1) end
+            end
+            check(F.byId.radar.enabled and F.byId.crosshair.enabled, "the radar and crosshair stay on while they draw")
+            for _, id in ipairs({ "radar", "crosshair", "esp" }) do F.Set(id, false, true) end
+            cfg.values.radarCorner, cfg.values.crossStyle = 3, 1
+        end
+    end
+
+    -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
+    do
+        local PF = M("modules/profiles")
+        local before = #cfg.profiles
+        F.Set("godmode", true, true)
+        cfg.values.flySpeed = 42
+        check(PF.Save("  test profile  "), "profiles: a named profile is saved")
+        check(not PF.Save("   "), "profiles: a profile needs a name")
+        check(#cfg.profiles == before + 1 and cfg.profiles[#cfg.profiles].name == "test profile", "profiles: the name is trimmed")
+        local slot = #cfg.profiles
+        F.Set("godmode", false, true); F.Set("stamina", true, true)
+        cfg.values.flySpeed = 7
+        check(PF.Apply(slot), "profiles: applying works")
+        check(F.byId.godmode.enabled and not F.byId.stamina.enabled, "profiles: toggles go back to how they were saved, on and off")
+        check(cfg.values.flySpeed == 42, "profiles: sliders are restored")
+        cfg.profiles[slot].values.flySpeed = 99999
+        cfg.profiles[slot].values.noSuchSetting = 5
+        cfg.profiles[slot].values.aimVisible = "yes"
+        PF.Apply(slot)
+        check(cfg.values.flySpeed == 500 and cfg.values.noSuchSetting == nil and type(cfg.values.aimVisible) == "boolean",
+            "profiles: a hand-edited profile is clamped and cannot add or mistype settings")
+        check(PF.Save("test profile") and #cfg.profiles == slot, "profiles: saving under the same name replaces")
+        check(not PF.Apply(99), "profiles: an empty slot is refused")
+        PF.Delete(slot)
+        check(#cfg.profiles == before, "profiles: a profile is deleted")
+        F.Set("godmode", false, true)
+        cfg.values.flySpeed = 15
+    end
+
     -- Loot: pools, tiers and the editor's guards
     local LT = M("modules/pages/loot")
     local INV = M("modules/pages/inventory")

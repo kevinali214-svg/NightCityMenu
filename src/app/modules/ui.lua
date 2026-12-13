@@ -224,6 +224,8 @@ local function DrawSettings()
     end
     check("Remember toggles", "rememberFeatures", "Switch your toggles back on automatically the next time you start the game. Within one play session they always stay on across save loads.")
 
+    require("modules/profiles").Draw(Core.time)
+
     W.Section("Hotkeys")
     W.Wrapped("Every toggle and quick action can be bound in the CET overlay -> Bindings tab, under Night City Menu.")
 
@@ -234,7 +236,7 @@ local function DrawSettings()
         Features.DisableAll()
         Config.Reset()
         Theme.Select(Config.data.settings.theme)
-        Core.Notify("Settings reset to defaults. Saved locations, favourites, snippets and builds were kept.", "warn")
+        Core.Notify("Settings reset to defaults. Saved locations, favourites, snippets, builds and profiles were kept.", "warn")
     end
 
     W.Section("Diagnostics", string.format("v%s", Core.version))

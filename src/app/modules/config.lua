@@ -74,6 +74,15 @@ local function Defaults()
             chamsStyle = 1,
             chamsWho = 1,
             chamsRange = 50,
+            espArrows = true,       -- arrows at the screen edge for NPCs that are not on screen
+            radarSize = 180,        -- pixels across
+            radarRange = 60,        -- metres from the centre to the rim
+            radarCorner = 3,        -- 1 top left, 2 top right, 3 bottom left, 4 bottom right
+            radarWho = 2,           -- 1 enemies only, 2 everyone
+            crossStyle = 1,         -- 1 dot, 2 cross, 3 circle, 4 cross and dot
+            crossSize = 6,
+            crossThickness = 2,
+            crossColor = 1,
             lootKind = 1,           -- loot spawner: index into the kind list
             lootRarity = 1,
             lootTier = 1,           -- 1 as found, 2..6 tier 1..5, 7 tier 5+, 8 tier 5++
@@ -85,6 +94,7 @@ local function Defaults()
         snippets = {},              -- Lua console: { name, code }
         weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
         pinned = {},                -- [featureId] = true: toggles shown in Favourites on the Player page
+        profiles = {},              -- { name, features = { id = true }, values = { key = number|boolean } }
     }
 end
 
@@ -108,13 +118,16 @@ local RANGES = {
         flySpeed = { 1, 500 }, fireRate = { 1, 100 }, extraProjectiles = { 1, 100 }, magMultiplier = { 1, 100 },
         xpMultiplier = { 1, 100 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
         aimSmooth = { 0, 95 }, aimArea = { 1, 100 }, blinkDistance = { 1, 500 },
+        radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
+        crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
     },
 }
-local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true }
+local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,
+                radarCorner = true, radarWho = true, crossStyle = true, crossColor = true }
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)
-    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned" }) do
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles" }) do
         if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
     for _, section in ipairs({ "settings", "values" }) do
@@ -226,6 +239,11 @@ function Config.Save()
 
     Config.dirty = false
     return true
+end
+
+---Makes the live settings safe again after something wrote many of them at once (a profile).
+function Config.Sanitize()
+    Sanitize(Config.data, Defaults())
 end
 
 ---Marks the config for saving; the actual write is batched in onUpdate.

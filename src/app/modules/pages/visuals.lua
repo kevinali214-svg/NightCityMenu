@@ -56,6 +56,7 @@ local function Wanted()
     if f.aimbot.enabled then range = math.max(range, v.aimRange) end
     if f.esp.enabled then range = math.max(range, v.espRange) end
     if f.chams.enabled then range = math.max(range, v.chamsRange) end
+    if f.radar and f.radar.enabled then range = math.max(range, v.radarRange) end
     return range
 end
 
@@ -105,8 +106,9 @@ local function Gather()
     for i = 1, math.min(#list, 400) do
         local npc = list[i]
         pcall(function()
-            local dist = Core.Distance(here, npc:GetWorldPosition())
-            if type(dist) == "number" and dist <= range then near[#near + 1] = { npc = npc, dist = dist } end
+            local p = npc:GetWorldPosition()
+            local dist = Core.Distance(here, p)
+            if type(dist) == "number" and dist <= range then near[#near + 1] = { npc = npc, dist = dist, x = p.x, y = p.y, z = p.z } end
         end)
     end
     table.sort(near, function(a, b) return a.dist < b.dist end)
@@ -115,6 +117,7 @@ local function Gather()
     -- shows bystanders, they do not take up places that enemies need.
     local f = Features.byId
     local everyone = (f.esp.enabled and v.espWho == 2) or (f.chams.enabled and v.chamsWho == 2)
+        or (f.radar and f.radar.enabled and v.radarWho == 2)
     for i = 1, math.min(#near, 160) do
         if #tracked >= MAX_TRACKED then break end
         local npc, dist = near[i].npc, near[i].dist
@@ -124,8 +127,9 @@ local function Gather()
             if not hostile and not everyone then return end
             local id = npc:GetEntityID()
             local key = E.Key(id)
+            -- x, y, z: where they stood at this scan (the radar uses it; the overlay asks again each frame)
             local entry = { id = id, key = key, dist = dist, hostile = hostile, visible = true, health = nil,
-                            name = NameOf(npc, key) }
+                            name = NameOf(npc, key), x = near[i].x, y = near[i].y, z = near[i].z }
             pcall(function()
                 local hp = sps:GetStatPoolValue(id, gamedataStatPoolType.Health, true)
                 if type(hp) == "number" then entry.health = Core.Clamp(hp / 100, 0, 1) end
@@ -429,6 +433,47 @@ local function Text(dl, x, y, col, shadow, text)
     ImGui.ImDrawListAddText(dl, x, y, col, text)
 end
 
+-- Filled shapes are tried once; a CET build without them gets outlines instead.
+local triFill, discFill = nil, nil
+
+local function Tri(dl, x1, y1, x2, y2, x3, y3, col)
+    if triFill ~= false and ImGui.ImDrawListAddTriangleFilled then
+        if pcall(ImGui.ImDrawListAddTriangleFilled, dl, x1, y1, x2, y2, x3, y3, col) then triFill = true return end
+        triFill = false
+    end
+    if not ImGui.ImDrawListAddLine then return end
+    Line(dl, x1, y1, x2, y2, col, 1.5); Line(dl, x2, y2, x3, y3, col, 1.5); Line(dl, x3, y3, x1, y1, col, 1.5)
+end
+
+local function Disc(dl, x, y, r, col, segments)
+    if discFill ~= false and ImGui.ImDrawListAddCircleFilled then
+        if pcall(ImGui.ImDrawListAddCircleFilled, dl, x, y, r, col, segments or 12) then discFill = true return end
+        discFill = false
+    end
+    W.RectFilled(dl, x - r, y - r, x + r, y + r, col)
+end
+
+local function Ring(dl, x, y, r, col, segments, thickness)
+    if not ImGui.ImDrawListAddCircle then return end
+    if not pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32, thickness or 1) then
+        pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32)
+    end
+end
+
+---An arrow near the edge of the screen pointing towards a place that is not on it.
+local function Arrow(dl, x, y, z, color)
+    local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
+    local nx = dx * cam.rx + dy * cam.ry + dz * cam.rz
+    local ny = -(dx * cam.ux + dy * cam.uy + dz * cam.uz)
+    local len = math.sqrt(nx * nx + ny * ny)
+    if len < 1e-4 then nx, ny = 0, 1 else nx, ny = nx / len, ny / len end      -- straight behind: point down
+    local reach = cam.sh * 0.42
+    local cx, cy = cam.sw / 2 + nx * reach, cam.sh / 2 + ny * reach
+    local px, py = -ny, nx
+    Tri(dl, cx + nx * 11, cy + ny * 11, cx - nx * 6 + px * 8, cy - ny * 6 + py * 8, cx - nx * 6 - px * 8, cy - ny * 6 - py * 8,
+        Theme.U32(color, 0.85))
+end
+
 local jointX, jointY = {}, {}
 
 ---`headX, headY` is where the head already is on screen (looked up for the box), so it is not asked for again.
@@ -459,10 +504,14 @@ local function DrawNpc(dl, npc, entry, v, skeleton)
 
     -- Cheap test first: someone behind the camera or well off the screen costs no body lookups at all.
     local bx, by, depth = Project(fx, fy, fz)
-    if not bx then return false end
+    if not bx then
+        if v.espArrows then Arrow(dl, fx, fy, fz + 1, color) end
+        return false
+    end
     local tall = cam.scale * 2 / depth                     -- about two metres, in pixels
     if bx < -tall or bx > cam.sw + tall or by < -tall or by > cam.sh + tall * 1.2 then
         if v.espLines then Line(dl, cam.sw / 2, cam.sh, bx, by, Theme.U32(color, 0.6), 1) end
+        if v.espArrows then Arrow(dl, fx, fy, fz + 1, color) end
         return false
     end
 
@@ -536,11 +585,115 @@ local esp = Features.Define({
     update = function() Track() end,
 })
 
+-- Radar -----------------------------------------------------------------------------------------------------
+
+local function NeedsDrawing(id, what)
+    if W.hasDrawList and ImGui.ImDrawListAddLine then return end
+    Core.Notify(what .. " needs a newer Cyber Engine Tweaks: this one cannot draw on the screen.", "warn")
+    Core.Defer(id .. " off", function() Features.Set(id, false, true) end)
+end
+
+local radar = Features.Define({
+    id = "radar", page = "visuals", group = "Radar",
+    name = "Radar",
+    desc = "A round map of the NPCs around you, turned so that up is the way you are looking.",
+    enable = function() NeedsDrawing("radar", "The radar") end,
+    update = function() Track() end,
+})
+
+Visuals.RADAR_CORNERS = { "Top left", "Top right", "Bottom left", "Bottom right" }
+local heading = { x = 0, y = 1 }       -- the last level direction looked in (kept while looking straight up or down)
+
+---Where a place in the world lands on a radar of radius `r` showing `range` metres: offsets from its centre.
+function Visuals.RadarPoint(dx, dy, fx, fy, r, range)
+    local right = dx * fy - dy * fx            -- to the right of the way you look
+    local ahead = dx * fx + dy * fy
+    local px, py = right / range * r, -ahead / range * r
+    local d = math.sqrt(px * px + py * py)
+    if d > r - 4 and d > 0 then px, py = px / d * (r - 4), py / d * (r - 4) end
+    return px, py
+end
+
+local function DrawRadar(dl, v)
+    local r = v.radarSize / 2
+    local margin = 28
+    local left = v.radarCorner == 1 or v.radarCorner == 3
+    local top = v.radarCorner == 1 or v.radarCorner == 2
+    local cx = left and (margin + r) or (cam.sw - margin - r)
+    local cy = top and (margin + r) or (cam.sh - margin - r - 18)
+
+    local flat = math.sqrt(cam.fx * cam.fx + cam.fy * cam.fy)
+    if flat > 0.05 then heading.x, heading.y = cam.fx / flat, cam.fy / flat end
+
+    Disc(dl, cx, cy, r, Theme.U32(BLACK, 0.5), 48)
+    Ring(dl, cx, cy, r, Theme.U32(WHITE, 0.45), 48, 1.5)
+    Ring(dl, cx, cy, r / 2, Theme.U32(WHITE, 0.15), 32)
+    Line(dl, cx - r, cy, cx + r, cy, Theme.U32(WHITE, 0.12), 1)
+    Line(dl, cx, cy - r, cx, cy + r, Theme.U32(WHITE, 0.12), 1)
+
+    for i = #tracked, 1, -1 do                 -- nearest last, so they are drawn on top
+        local e = tracked[i]
+        if e.x and e.dist <= v.radarRange and (v.radarWho == 2 or e.hostile) then
+            local px, py = Visuals.RadarPoint(e.x - cam.x, e.y - cam.y, heading.x, heading.y, r, v.radarRange)
+            local col = Theme.U32(e.hostile and RED or BLUE)
+            local x, y = cx + px, cy + py
+            Disc(dl, x, y, e.hostile and 3.5 or 2.5, col, 8)
+            -- A tick above or below the dot: they are on another floor.
+            local dz = e.z - cam.z + 1.6
+            if dz > 3 then Line(dl, x - 3, y - 6, x + 3, y - 6, col, 1.5) elseif dz < -3 then Line(dl, x - 3, y + 6, x + 3, y + 6, col, 1.5) end
+        end
+    end
+
+    Tri(dl, cx, cy - 7, cx - 5, cy + 5, cx + 5, cy + 5, Theme.U32(Theme.current.accent or WHITE))
+    if ImGui.ImDrawListAddText then
+        Text(dl, cx - r, cy + r + 3, Theme.U32(WHITE, 0.8), Theme.U32(BLACK, 0.8), string.format("%d m", v.radarRange))
+    end
+end
+
+-- Custom crosshair -------------------------------------------------------------------------------------------
+
+Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
+Visuals.CROSS_COLORS = { { "White", { 1, 1, 1 } }, { "Red", { 1, 0.2, 0.2 } }, { "Green", { 0.3, 1, 0.35 } },
+                         { "Cyan", { 0.3, 0.95, 1 } }, { "Yellow", { 1, 0.9, 0.25 } } }
+
+local crosshair = Features.Define({
+    id = "crosshair", page = "visuals", group = "Crosshair",
+    name = "Custom crosshair",
+    desc = "Draws your own crosshair in the middle of the screen, also where the game shows none.",
+    enable = function() NeedsDrawing("crosshair", "The crosshair") end,
+})
+
+local function DrawCrosshair(dl, v)
+    local cx, cy = math.floor(cam.sw / 2) + 0.5, math.floor(cam.sh / 2) + 0.5
+    local size, t = v.crossSize, v.crossThickness
+    local color = (Visuals.CROSS_COLORS[v.crossColor] or Visuals.CROSS_COLORS[1])[2]
+    local col, shadow = Theme.U32(color), Theme.U32(BLACK, 0.7)
+    local style = v.crossStyle
+    if style == 2 or style == 4 then
+        local gap = style == 4 and math.max(3, size * 0.4) or math.max(2, size * 0.25)
+        local far = gap + size
+        for pass = 1, 2 do
+            local c, w = pass == 1 and shadow or col, pass == 1 and t + 2 or t
+            Line(dl, cx - far, cy, cx - gap, cy, c, w); Line(dl, cx + gap, cy, cx + far, cy, c, w)
+            Line(dl, cx, cy - far, cx, cy - gap, c, w); Line(dl, cx, cy + gap, cx, cy + far, c, w)
+        end
+    end
+    if style == 3 then
+        Ring(dl, cx, cy, size, shadow, 32, t + 2)
+        Ring(dl, cx, cy, size, col, 32, t)
+    end
+    if style == 1 or style == 4 then
+        local dot = style == 1 and math.max(1, size / 2) or math.max(1, t)
+        Disc(dl, cx, cy, dot + 1, shadow, 12)
+        Disc(dl, cx, cy, dot, col, 12)
+    end
+end
+
 ---Called on every frame from onDraw.
 function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
-    if not (esp.enabled or circle) or not Core.InGame() or not W.hasDrawList then return end
+    if not (esp.enabled or circle or radar.enabled or crosshair.enabled) or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
     if not player then return end
@@ -572,6 +725,14 @@ function Visuals.DrawOverlay()
                 end
             end
             Sample(perf.esp, clock() - t0)
+        end
+        if radar.enabled and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawRadar, dl, v)
+            if not fine then Core.LogOnce("radar: " .. tostring(err)) end
+        end
+        if crosshair.enabled and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawCrosshair, dl, v)
+            if not fine then Core.LogOnce("crosshair: " .. tostring(err)) end
         end
         if circle and not Core.cache.inVehicle and ImGui.ImDrawListAddCircle then
             local locked = aim.screen ~= nil
@@ -710,13 +871,31 @@ esp.draw = function()
     local half = math.max(120, (ImGui.GetContentRegionAvail() or 240) * 0.5)
     for i, c in ipairs({ { "Boxes##esp", "espBoxes" }, { "Skeletons##esp", "espSkeleton" }, { "Head dot##esp", "espHead" },
                          { "Names##esp", "espNames" }, { "Distance##esp", "espDistance" }, { "Health bars##esp", "espHealth" },
-                         { "Snaplines##esp", "espLines" } }) do
+                         { "Snaplines##esp", "espLines" }, { "Off-screen arrows##esp", "espArrows" } }) do
         if i % 2 == 0 then ImGui.SameLine(half) end
         Check(c[1], c[2])
     end
     W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
     Cost(perf.esp, perf.track)
     W.Help("Cost is per frame for ESP and the aimbot, and per scan (four a second) for the NPC scan. A frame at 60 FPS has 16.7 ms. Skeletons cost the most: switch them off first if this is high.")
+end
+
+radar.draw = function()
+    Combo("Show##radar", "radarWho", { "Enemies only", "Everyone" })
+    Slider("Range##radar", "radarRange", 10, 200, "%d m")
+    Slider("Size##radar", "radarSize", 100, 400, "%d px")
+    Combo("Corner##radar", "radarCorner", Visuals.RADAR_CORNERS)
+    W.Help("You are the arrow in the middle and up is the way you look. Enemies are red, everyone else blue; a tick above or below a dot means they are on another floor.")
+end
+
+crosshair.draw = function()
+    Combo("Shape##cross", "crossStyle", Visuals.CROSS_STYLES)
+    local labels = {}
+    for i, c in ipairs(Visuals.CROSS_COLORS) do labels[i] = c[1] end
+    Combo("Colour##cross", "crossColor", labels)
+    Slider("Size##cross", "crossSize", 1, 60, "%d px")
+    Slider("Thickness##cross", "crossThickness", 1, 6, "%d px")
+    W.Help("Hidden with the rest of the overlay while the game is paused or in a menu.")
 end
 
 Features.byId.chams.draw = function()

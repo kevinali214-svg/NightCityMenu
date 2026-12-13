@@ -19,6 +19,7 @@ local Graphics = require("modules/pages/graphics")
 local Spawner = require("modules/pages/spawner")
 local Peds = require("modules/pages/peds")
 local Console = require("modules/pages/console")
+local Profiles = require("modules/profiles")
 local Entities = require("modules/entities")
 local Catalog = require("modules/catalog")
 local Gui = require("modules/gui")
@@ -77,6 +78,11 @@ end)
 hotkey("horn", "Vehicle: sound the horn", Vehicles.Horn)
 hotkey("nextstation", "Vehicle: next radio station", Vehicles.NextStation)
 hotkey("runlua", "Run Lua console code", function() Console.Run() end)
+for slot = 1, 3 do
+    hotkey("profile" .. slot, "Profile: apply profile " .. slot, function()
+        Core.Defer("apply profile", function() Profiles.Apply(slot) end)
+    end)
+end
 
 -- Events ------------------------------------------------------------------------------------------
 
