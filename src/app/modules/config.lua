@@ -83,6 +83,13 @@ local function Defaults()
             crossSize = 6,
             crossThickness = 2,
             crossColor = 1,
+            autoHealAt = 40,        -- auto heal: below this % of health
+            autosaveMinutes = 10,
+            worldRange = 40,        -- world ESP
+            worldContainers = true,
+            worldItems = true,
+            worldVehicles = false,
+            worldEmpty = false,     -- also mark containers that are empty
             lootKind = 1,           -- loot spawner: index into the kind list
             lootRarity = 1,
             lootTier = 1,           -- 1 as found, 2..6 tier 1..5, 7 tier 5+, 8 tier 5++
@@ -120,6 +127,7 @@ local RANGES = {
         aimSmooth = { 0, 95 }, aimArea = { 1, 100 }, blinkDistance = { 1, 500 },
         radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
+        autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
     },
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,

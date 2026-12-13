@@ -1474,6 +1474,39 @@ if not CHAOS then
         end
     end
 
+    -- World ESP sorts what it finds into kinds; target info, auto heal and autosave run cleanly
+    do
+        local function thing(methods, class)
+            local t = { IsA = function(_, c) return c == class end }
+            for name, value in pairs(methods) do t[name] = function() return value end end
+            return t
+        end
+        local opts = { worldEmpty = false }
+        check(VZ.Classify(thing({ IsNPC = true }), opts) == nil, "world ESP: NPCs are left to the NPC ESP")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = true }), opts) == "vehicle", "world ESP: a vehicle is a vehicle")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = false, IsContainer = true, IsEmpty = false }), opts) == "container", "world ESP: a container with loot is marked")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = false, IsContainer = true, IsEmpty = true }), opts) == nil, "world ESP: an empty container is skipped")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = false, IsContainer = true, IsEmpty = true }), { worldEmpty = true }) == "container", "world ESP: unless empty ones are asked for")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = false, IsContainer = false }, "gameItemDropObject"), opts) == "item", "world ESP: a dropped item is an item")
+        check(VZ.Classify(thing({ IsNPC = false, IsVehicle = false, IsContainer = false }, "other"), opts) == nil, "world ESP: anything else is ignored")
+
+        local PL, WD = M("modules/pages/player"), M("modules/pages/world")
+        local result = PL.TrySave()
+        check(result == "ok" or result == "locked" or result == "error", "quick save reports one of three outcomes")
+        if not BARE then F.Set("worldesp", true, true); F.Set("targetinfo", true, true) end
+        F.Set("autoheal", true, true); F.Set("autosave", true, true)
+        cfg.values.worldVehicles, cfg.values.autosaveMinutes = true, 2
+        check(type(WD.autosave.nextAt) == "number", "autosave: the first save is scheduled when it is switched on")
+        for i = 1, 30 do frame(0.1) end
+        WD.autosave.nextAt = 0                      -- due now
+        for i = 1, 15 do frame(0.1) end
+        check(not F.byId.autosave.enabled or WD.autosave.nextAt > 0, "autosave: after a save (or a refusal) the next one is scheduled")
+        check(F.byId.autoheal.enabled, "auto heal stays on while it runs")
+        for _, id in ipairs({ "worldesp", "targetinfo", "autoheal", "autosave" }) do F.Set(id, false, true) end
+        check(#VZ.things == 0 and VZ.looked.info == nil, "world ESP and target info forget what they saw when switched off")
+        cfg.values.worldVehicles, cfg.values.autosaveMinutes = false, 10
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")

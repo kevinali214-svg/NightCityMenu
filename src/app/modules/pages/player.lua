@@ -135,6 +135,29 @@ ModifierFeature({
     update = function(player) Core.RefillPools(player, { "Oxygen" }) end,
 })
 
+local autoheal = Features.Define({
+    id = "autoheal", page = "player", group = "Survival",
+    name = "Auto heal",
+    desc = "Fills your health back up whenever it drops below the level you set. Unlike invulnerability, hits still land.",
+    tick = 0.2,
+    update = function(player)
+        local sps = Game.GetStatPoolsSystem()
+        local id = player:GetEntityID()
+        local pct = sps:GetStatPoolValue(id, gamedataStatPoolType.Health, true)
+        -- At 0 you are already down: the game decides what happens then.
+        if type(pct) == "number" and pct > 0 and pct < Config.data.values.autoHealAt then
+            sps:RequestSettingStatPoolMaxValue(id, gamedataStatPoolType.Health, player)
+        end
+    end,
+})
+
+autoheal.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt("Heal below##autoheal", values.autoHealAt, 5, 95, "%d%% health")
+    if used and type(v) == "number" then values.autoHealAt = v; Config.Touch() end
+end
+
 -- Movement ------------------------------------------------------------------------------------------
 
 local jump = ModifierFeature({
@@ -554,22 +577,31 @@ function Player.ClearNegative()
     end)
 end
 
+---Asks the game for a quick save right now.
+---@return "ok"|"locked"|"error"
+function Player.TrySave()
+    local ok, err = pcall(function()
+        local handler = GetSingleton("inkMenuScenario"):GetSystemRequestsHandler()
+        local locked = false
+        pcall(function() locked = handler:IsSavingLocked() == true end)
+        if locked then error("locked", 0) end
+        handler:QuickSave()
+    end)
+    if ok then return "ok" end
+    if tostring(err) == "locked" then return "locked" end
+    Core.LogOnce("quick save: " .. tostring(err))
+    return "error"
+end
+
 function Player.QuickSave()
     Core.Defer("quick save", function()
         if not Core.Player() then Core.Notify("Load a save first.", "warn") return end
-        local ok, err = pcall(function()
-            local handler = GetSingleton("inkMenuScenario"):GetSystemRequestsHandler()
-            local locked = false
-            pcall(function() locked = handler:IsSavingLocked() == true end)
-            if locked then error("locked", 0) end
-            handler:QuickSave()
-        end)
-        if ok then
+        local result = Player.TrySave()
+        if result == "ok" then
             Core.Notify("Quick save requested.")
-        elseif tostring(err) == "locked" then
+        elseif result == "locked" then
             Core.Notify("The game does not allow saving right now.", "warn")
         else
-            Core.LogOnce("quick save: " .. tostring(err))
             Core.Notify("Quick save does not work in this game version.", "error")
         end
     end)

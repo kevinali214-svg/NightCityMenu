@@ -164,6 +164,51 @@ Features.Define({
     end,
 })
 
+-- Saving ---------------------------------------------------------------------------------------------
+
+local autosave = { nextAt = nil }
+World.autosave = autosave
+
+local function AutosaveSeconds() return Config.data.values.autosaveMinutes * 60 end
+
+local autosaveFeature = Features.Define({
+    id = "autosave", page = "world", group = "Saving",
+    name = "Autosave timer",
+    desc = "Makes a quick save every few minutes, on top of the game's own autosaves.",
+    enable = function() autosave.nextAt = Core.time + AutosaveSeconds() end,
+    session = function() autosave.nextAt = Core.time + AutosaveSeconds() end,
+    tick = 1,
+    update = function()
+        if Core.cache.paused then return end
+        if not autosave.nextAt then autosave.nextAt = Core.time + AutosaveSeconds() end
+        -- A shorter interval chosen on the slider counts from now, not from the old, later time.
+        autosave.nextAt = math.min(autosave.nextAt, Core.time + AutosaveSeconds())
+        if Core.time < autosave.nextAt then return end
+        local result = require("modules/pages/player").TrySave()
+        if result == "ok" then
+            autosave.nextAt = Core.time + AutosaveSeconds()
+            Core.Notify("Autosaved.", "info")
+        elseif result == "locked" then
+            autosave.nextAt = Core.time + 30          -- in combat, a cutscene or a menu: try again shortly
+        else
+            Core.Defer("autosave off", function() Features.Set("autosave", false, true) end)
+            Core.Notify("Autosave switched off: quick saving does not work in this game version.", "error")
+        end
+    end,
+})
+
+autosaveFeature.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt("Every##autosave", values.autosaveMinutes, 2, 60, "%d min")
+    if used and type(v) == "number" then values.autosaveMinutes = v; Config.Touch() end
+    if autosave.nextAt then
+        local left = math.max(0, autosave.nextAt - Core.time)
+        W.Dim(string.format("Next save in %d:%02d", math.floor(left / 60), math.floor(left % 60)))
+    end
+    W.Help("Uses the game's quick save slot. When the game does not allow saving (combat, cutscenes) it waits and tries again every 30 seconds.")
+end
+
 -- Chaos ----------------------------------------------------------------------------------------------
 
 local CHAOS_RADIUS = 30

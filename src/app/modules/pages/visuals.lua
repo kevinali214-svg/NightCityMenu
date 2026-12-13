@@ -650,6 +650,184 @@ local function DrawRadar(dl, v)
     end
 end
 
+-- World ESP: loot containers, dropped items and vehicles ----------------------------------------------------
+
+local YELLOW, GREEN, VIOLET, ORANGE = { 1, 0.85, 0.25 }, { 0.4, 1, 0.45 }, { 0.8, 0.6, 1 }, { 1, 0.55, 0.15 }
+local WORLD_KINDS = {
+    container = { label = "Container", color = YELLOW, key = "worldContainers" },
+    item = { label = "Item", color = GREEN, key = "worldItems" },
+    vehicle = { label = "Vehicle", color = VIOLET, key = "worldVehicles" },
+}
+local MAX_WORLD = 40
+local things = {}           -- nearest first: { id, kind, x, y, z, dist, quest, name }
+Visuals.things = things
+
+local function Is(ent, method)
+    local ok, r = pcall(function() return ent[method](ent) end)
+    return ok and r == true
+end
+
+---What a nearby object is to the world ESP, or nil when it is not shown.
+local function Classify(ent, v)
+    if E.IsNPC(ent) or E.IsPlayer(ent) then return nil end
+    if E.IsVehicle(ent) then return "vehicle" end
+    if Is(ent, "IsContainer") then
+        if not v.worldEmpty and Is(ent, "IsEmpty") then return nil end
+        return "container"
+    end
+    local dropped = false
+    pcall(function() dropped = ent:IsA("gameItemDropObject") == true end)
+    if dropped or Is(ent, "IsItem") then return "item" end
+    return nil
+end
+Visuals.Classify = Classify
+
+local function GatherWorld()
+    for i = #things, 1, -1 do things[i] = nil end
+    local player = Core.Player()
+    if not player then return end
+    local v = Values()
+    local here = player:GetWorldPosition()
+    local query = Game["TSQ_ALL;"]()
+    query.maxDistance = v.worldRange
+    local success, parts = Game.GetTargetingSystem():GetTargetParts(player, query)
+    if success == false or type(parts) ~= "table" then return end
+    local mine
+    pcall(function() mine = E.Key(player:GetMountedVehicle():GetEntityID()) end)
+
+    local seen, found = {}, {}
+    for i = 1, math.min(#parts, 600) do
+        pcall(function()
+            local part = parts[i]
+            local ent = part:GetComponent(part):GetEntity()
+            if not ent then return end
+            local id = ent:GetEntityID()
+            local key = E.Key(id)
+            if seen[key] or key == mine then return end
+            seen[key] = true
+            local kind = Classify(ent, v)
+            if not kind or v[WORLD_KINDS[kind].key] ~= true then return end
+            local p = ent:GetWorldPosition()
+            local dist = Core.Distance(here, p)
+            if type(dist) ~= "number" or dist > v.worldRange then return end
+            local thing = { id = id, kind = kind, x = p.x, y = p.y, z = p.z, dist = dist, quest = Is(ent, "IsQuest") }
+            if kind == "vehicle" then
+                pcall(function()
+                    local n = ent:GetDisplayName()
+                    if type(n) == "string" and n ~= "" then thing.name = n end
+                end)
+            end
+            found[#found + 1] = thing
+        end)
+    end
+    table.sort(found, function(a, b) return a.dist < b.dist end)
+    for i = 1, math.min(#found, MAX_WORLD) do things[i] = found[i] end
+end
+
+local worldEsp = Features.Define({
+    id = "worldesp", page = "visuals", group = "World ESP",
+    name = "World ESP",
+    desc = "Marks loot containers, items lying on the ground and vehicles on your screen, through walls.",
+    enable = function() NeedsDrawing("worldesp", "World ESP") end,
+    disable = function() for i = #things, 1, -1 do things[i] = nil end end,
+    session = function() for i = #things, 1, -1 do things[i] = nil end end,
+    tick = 0.5,
+    update = function() Core.TryQuiet("world scan", GatherWorld) end,
+})
+
+local function DrawWorld(dl, v)
+    local shadow = Theme.U32(BLACK, 0.8)
+    for _, t in ipairs(things) do
+        local kind = WORLD_KINDS[t.kind]
+        if v[kind.key] == true then
+            local x, y, z = t.x, t.y, t.z
+            if t.kind == "vehicle" then
+                -- Vehicles move: ask where it is now. Loot stays where the scan saw it.
+                local ent = E.Resolve(t.id)
+                if ent then
+                    pcall(function() local p = ent:GetWorldPosition(); x, y, z = p.x, p.y, p.z + 0.8 end)
+                end
+            end
+            local sx, sy = Project(x, y, z)
+            if sx and sx > -50 and sx < cam.sw + 50 and sy > -50 and sy < cam.sh + 50 then
+                local color = t.quest and ORANGE or kind.color
+                local col = Theme.U32(color)
+                -- A diamond, so it is never mistaken for an NPC's box.
+                Line(dl, sx, sy - 6, sx + 6, sy, col, 1.5); Line(dl, sx + 6, sy, sx, sy + 6, col, 1.5)
+                Line(dl, sx, sy + 6, sx - 6, sy, col, 1.5); Line(dl, sx - 6, sy, sx, sy - 6, col, 1.5)
+                if ImGui.ImDrawListAddText then
+                    local dist = math.sqrt((x - cam.x) ^ 2 + (y - cam.y) ^ 2 + (z - cam.z) ^ 2)
+                    local label = string.format("%s%s  %.0f m", t.quest and "Quest " or "", t.name or kind.label, dist)
+                    Text(dl, sx + 10, sy - 7, col, shadow, label)
+                end
+            end
+        end
+    end
+end
+
+-- Target info: who or what is under the crosshair --------------------------------------------------------------
+
+local looked = { at = -math.huge, info = nil }
+Visuals.looked = looked
+
+local function ReadLooked(player)
+    looked.info = nil
+    local ent = E.LookedAt()
+    if not ent then return end
+    local info = { name = "?", npc = E.IsNPC(ent), hostile = false }
+    pcall(function()
+        local n = ent:GetDisplayName()
+        if type(n) == "string" and n ~= "" then info.name = n end
+    end)
+    if info.name == "?" then
+        pcall(function() info.name = (tostring(ent:GetRecordID().value or "?"):gsub("^[%w_]+%.", "")) end)
+    end
+    pcall(function()
+        local hp = Game.GetStatPoolsSystem():GetStatPoolValue(ent:GetEntityID(), gamedataStatPoolType.Health, true)
+        if type(hp) == "number" then info.health = Core.Clamp(hp, 0, 100) end
+    end)
+    pcall(function() info.dist = Core.Distance(ent:GetWorldPosition(), player:GetWorldPosition()) end)
+    if type(info.dist) ~= "number" then info.dist = nil end
+    if info.npc then
+        info.hostile = E.IsHostile(ent)
+        pcall(function()
+            local lvl = Game.GetStatsSystem():GetStatValue(ent:GetEntityID(), gamedataStatType.Level)
+            if type(lvl) == "number" and lvl >= 1 then info.level = math.floor(lvl) end
+        end)
+    end
+    looked.info = info
+end
+
+local targetInfo = Features.Define({
+    id = "targetinfo", page = "visuals", group = "Target info",
+    name = "Target info",
+    desc = "Shows the name, health, level and distance of the NPC or vehicle under your crosshair.",
+    enable = function() NeedsDrawing("targetinfo", "Target info") end,
+    disable = function() looked.info = nil end,
+    session = function() looked.info = nil end,
+    tick = 0.1,
+    update = function(player) Core.TryQuiet("target info", ReadLooked, player) end,
+})
+
+local function DrawTargetInfo(dl)
+    local info = looked.info
+    if not info or not ImGui.ImDrawListAddText then return end
+    local x, y = cam.sw / 2 + 28, cam.sh / 2 + 22
+    local color = info.npc and (info.hostile and RED or BLUE) or VIOLET
+    local col, shadow = Theme.U32(color), Theme.U32(BLACK, 0.8)
+    local title = info.name .. (info.level and ("  ·  level " .. info.level) or "")
+    Text(dl, x, y, col, shadow, title)
+    local line = y + 18
+    if info.health then
+        local w, hp = 120, info.health / 100
+        W.RectFilled(dl, x - 1, line - 1, x + w + 1, line + 7, shadow)
+        W.RectFilled(dl, x, line, x + w * hp, line + 6, Theme.U32({ 1 - hp, hp, 0.15 }))
+        Text(dl, x + w + 8, line - 5, Theme.U32(WHITE, 0.9), shadow, string.format("%.0f%%", info.health))
+        line = line + 12
+    end
+    if info.dist then Text(dl, x, line, Theme.U32(WHITE, 0.8), shadow, string.format("%.0f m", info.dist)) end
+end
+
 -- Custom crosshair -------------------------------------------------------------------------------------------
 
 Visuals.CROSS_STYLES = { "Dot", "Cross", "Circle", "Cross and dot" }
@@ -693,7 +871,8 @@ end
 function Visuals.DrawOverlay()
     local v = Values()
     local circle = aimbot.enabled and v.aimCircle
-    if not (esp.enabled or circle or radar.enabled or crosshair.enabled) or not Core.InGame() or not W.hasDrawList then return end
+    if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled)
+        or not Core.InGame() or not W.hasDrawList then return end
     if Core.cache.paused then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
     if not player then return end
@@ -725,6 +904,14 @@ function Visuals.DrawOverlay()
                 end
             end
             Sample(perf.esp, clock() - t0)
+        end
+        if worldEsp.enabled and ImGui.ImDrawListAddLine then
+            local fine, err = pcall(DrawWorld, dl, v)
+            if not fine then Core.LogOnce("world esp: " .. tostring(err)) end
+        end
+        if targetInfo.enabled and not Core.overlayOpen then
+            local fine, err = pcall(DrawTargetInfo, dl)
+            if not fine then Core.LogOnce("target info: " .. tostring(err)) end
         end
         if radar.enabled and ImGui.ImDrawListAddLine then
             local fine, err = pcall(DrawRadar, dl, v)
@@ -878,6 +1065,15 @@ esp.draw = function()
     W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
     Cost(perf.esp, perf.track)
     W.Help("Cost is per frame for ESP and the aimbot, and per scan (four a second) for the NPC scan. A frame at 60 FPS has 16.7 ms. Skeletons cost the most: switch them off first if this is high.")
+end
+
+worldEsp.draw = function()
+    Check("Loot containers##world", "worldContainers")
+    Check("Items on the ground##world", "worldItems")
+    Check("Vehicles##world", "worldVehicles")
+    Check("Also empty containers##world", "worldEmpty")
+    Slider("Range##world", "worldRange", 10, 100, "%d m")
+    W.Help(string.format("Containers are yellow, items green, vehicles violet and anything a quest needs orange. The nearest %d are marked.", MAX_WORLD))
 end
 
 radar.draw = function()
