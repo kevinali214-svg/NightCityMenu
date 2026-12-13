@@ -57,6 +57,7 @@ hotkey("hudinfo", "Show / hide the info readout (clock, coordinates, speed)", fu
     Core.Notify("Info readout " .. (Config.data.settings.hudInfo and "shown" or "hidden"), "info")
 end)
 hotkey("panic", "PANIC: disable every feature", Features.DisableAll)
+hotkey("restore", "Restore the toggles the last panic switched off", function() Core.Defer("restore toggles", Features.RestoreAll) end)
 hotkey("locktarget", "NPC Control: lock the NPC / vehicle under the crosshair", Peds.LockLookedAt)
 hotkey("freezetarget", "NPC Control: freeze / unfreeze locked target", Peds.ToggleFreezeTarget)
 hotkey("bringspawns", "NPC Control: bring my spawned NPCs to me", Peds.BringSpawned)

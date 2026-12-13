@@ -1584,6 +1584,54 @@ if not CHAOS then
         for i = #cfg.locations, before + 1, -1 do table.remove(cfg.locations, i) end
     end
 
+    -- Panic remembers what it switched off, and Restore brings exactly that back
+    do
+        F.Set("godmode", true, true); F.Set("stamina", true, true)
+        F.DisableAll()
+        check(not F.byId.godmode.enabled and F.CanRestore() == 2, "panic: everything is off and remembered")
+        F.DisableAll()
+        check(F.CanRestore() == 2, "panic: a second press does not forget the first")
+        check(F.RestoreAll() == 2 and F.byId.godmode.enabled and F.byId.stamina.enabled, "restore: the toggles come back on")
+        check(F.CanRestore() == 0 and F.RestoreAll() == 0, "restore: nothing is left to restore afterwards")
+        F.Set("godmode", false, true); F.Set("stamina", false, true)
+    end
+
+    -- Recently given items: newest first, no duplicates, capped
+    do
+        local INV2 = M("modules/pages/inventory")
+        local saved = cfg.recentItems
+        cfg.recentItems = {}
+        INV2.Remember("Items.a", "A", 1); INV2.Remember("Items.b", "B", 5); INV2.Remember("Items.a", "A", 3)
+        check(#cfg.recentItems == 2 and cfg.recentItems[1].id == "Items.a" and cfg.recentItems[1].qty == 3, "recent items: giving one again moves it to the front")
+        INV2.Remember(nil, "x", 1); INV2.Remember("", "x", 1)
+        check(#cfg.recentItems == 2, "recent items: an item without an id is not remembered")
+        for i = 1, 20 do INV2.Remember("Items.n" .. i, "N" .. i, 1) end
+        check(#cfg.recentItems == INV2.MAX_RECENT, "recent items: the list is capped")
+        INV2.Give("Items.money", 5, "Eddies"); frame(0.02)
+        check(cfg.recentItems[1].id == "Items.money", "recent items: a given item is remembered")
+        cfg.recentItems = saved
+    end
+
+    -- Last stand, aim priorities, sight colouring and loot on the radar run cleanly
+    do
+        local WD3 = M("modules/pages/world")
+        F.Set("laststand", true, true)
+        for i = 1, 6 do frame(0.1) end
+        F.Set("laststand", false, true)
+        check(WD3.lastStand.on == false, "last stand: switching it off always ends the slow motion")
+        if not BARE then
+            cfg.values.espSight, cfg.values.aimMode = true, 2
+            for _, id in ipairs({ "aimbot", "esp", "radar", "worldesp" }) do F.Set(id, true, true) end
+            for priority = 1, 3 do
+                cfg.values.aimPriority = priority
+                for i = 1, 8 do frame(0.1) end
+            end
+            check(F.byId.aimbot.enabled and F.byId.radar.enabled, "aimbot priorities and the radar's loot run without switching themselves off")
+            for _, id in ipairs({ "aimbot", "esp", "radar", "worldesp" }) do F.Set(id, false, true) end
+            cfg.values.espSight, cfg.values.aimMode, cfg.values.aimPriority = false, 1, 1
+        end
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")

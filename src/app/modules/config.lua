@@ -87,6 +87,11 @@ local function Defaults()
             regenMultiplier = 5,    -- fast health regeneration: added to the regeneration rate multiplier
             headshotBonus = 2,      -- added to the headshot damage multiplier
             shopDiscount = 50,      -- % off vendor prices
+            espSight = false,       -- ESP: enemies you cannot see are drawn in another colour
+            aimPriority = 1,        -- aimbot: 1 nearest the crosshair, 2 nearest to you, 3 lowest health
+            radarLoot = true,       -- radar: also show what World ESP has found
+            lastStandAt = 25,       -- last stand: below this % of health
+            lastStandScale = 0.3,   -- last stand: world speed
             compassPin = true,      -- compass: show the map pin
             compassLocations = false,   -- compass: show saved locations within the marker range
             markerRange = 500,      -- location markers: metres
@@ -112,6 +117,7 @@ local function Defaults()
         snippets = {},              -- Lua console: { name, code }
         weaponBuilds = {},          -- { name, features = { id = true }, values = { key = number } }
         pinned = {},                -- [featureId] = true: toggles shown in Favourites on the Player page
+        recentItems = {},           -- { id, name, qty }, newest first
         profiles = {},              -- { name, features = { id = true }, values = { key = number|boolean } }
     }
 end
@@ -140,16 +146,16 @@ local RANGES = {
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
         autoHealAt = { 5, 95 }, autosaveMinutes = { 2, 60 }, worldRange = { 10, 100 },
         regenMultiplier = { 1, 50 }, headshotBonus = { 0.5, 20 }, shopDiscount = { 5, 100 },
-        markerRange = { 50, 5000 },
+        markerRange = { 50, 5000 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,
-                radarCorner = true, radarWho = true, crossStyle = true, crossColor = true }
+                radarCorner = true, radarWho = true, crossStyle = true, crossColor = true, aimPriority = true }
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)
-    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles" }) do
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems" }) do
         if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
     for _, section in ipairs({ "settings", "values" }) do

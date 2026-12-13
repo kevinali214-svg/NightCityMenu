@@ -57,8 +57,24 @@ function Inventory.Give(tdbid, qty, label)
             local id = type(tdbid) == "string" and TweakDBID.new(tdbid) or tdbid
             Game.GetTransactionSystem():GiveItem(player, ItemID.FromTDBID(id), qty)
             Core.Notify(string.format("Added %dx %s", qty, label or idString(id) or "item"))
+            Inventory.Remember(type(tdbid) == "string" and tdbid or idString(id), label, qty)
         end)
     end)
+end
+
+Inventory.MAX_RECENT = 12
+
+---Puts an item at the front of the "Recently given" list.
+function Inventory.Remember(sid, label, qty)
+    if type(sid) ~= "string" or sid == "" then return end
+    if type(Config.data.recentItems) ~= "table" then Config.data.recentItems = {} end
+    local recent = Config.data.recentItems
+    for i = #recent, 1, -1 do
+        if type(recent[i]) ~= "table" or recent[i].id == sid then table.remove(recent, i) end
+    end
+    table.insert(recent, 1, { id = sid, name = type(label) == "string" and label or sid, qty = qty })
+    while #recent > Inventory.MAX_RECENT do table.remove(recent) end
+    Config.Touch()
 end
 
 ---A text key for a TweakDBID, the same for two IDs of the same record.
@@ -322,7 +338,27 @@ local function DrawBrowser()
     end
 end
 
+local function DrawRecent()
+    local recent = Config.data.recentItems
+    if type(recent) ~= "table" or #recent == 0 then return end
+    W.Section("Recently given", "one click to get it again")
+    local width = ImGui.GetContentRegionAvail() or 400
+    local used = 0
+    for i, r in ipairs(recent) do
+        if type(r) == "table" and type(r.id) == "string" then
+            local qty = math.max(1, math.floor(tonumber(r.qty) or 1))
+            local label = string.format("%s x%d", tostring(r.name), qty)
+            local w = W.TextWidth(label) + 24
+            if used > 0 and used + w < width then ImGui.SameLine() else used = 0 end
+            used = used + w + 8
+            if W.Button(label .. "##recent" .. i) then Inventory.Give(r.id, qty, r.name) end
+            W.Tooltip(r.id)
+        end
+    end
+end
+
 function Inventory.Draw()
+    DrawRecent()
     DrawQuick()
     DrawCustomId()
     DrawBrowser()

@@ -144,6 +144,47 @@ aimSlowFeature.draw = function()
     W.Help("You slow down with the world, as with Slow motion. The speed is picked up the next time you start aiming.")
 end
 
+local LAST_DILATION = "NightCityMenuLastStand"
+local lastStand = { on = false }
+World.lastStand = lastStand
+
+local function LastStandOff()
+    if not lastStand.on then return end
+    lastStand.on = false
+    pcall(function() Game.GetTimeSystem():UnsetTimeDilation(LAST_DILATION) end)
+end
+
+local lastStandFeature = Features.Define({
+    id = "laststand", page = "player", group = "Survival",
+    name = "Last stand",
+    desc = "When your health runs low the world drops into slow motion, giving you time to get out or fight back.",
+    disable = LastStandOff,
+    session = function() lastStand.on = false end,
+    tick = 0.1,
+    update = function(player)
+        local pct = Game.GetStatPoolsSystem():GetStatPoolValue(player:GetEntityID(), gamedataStatPoolType.Health, true)
+        if type(pct) ~= "number" then return end
+        local at = Config.data.values.lastStandAt
+        if pct > 0 and pct < at then
+            if not lastStand.on then
+                lastStand.on = true
+                Game.GetTimeSystem():SetTimeDilation(LAST_DILATION, Config.data.values.lastStandScale)
+            end
+        elseif pct <= 0 or pct >= at + 5 then      -- a little above the line, so it does not flicker around it
+            LastStandOff()
+        end
+    end,
+})
+lastStandFeature.draw = function()
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt("Below##laststand", values.lastStandAt, 5, 90, "%d%% health")
+    if used and type(v) == "number" then values.lastStandAt = v; Config.Touch() end
+    ImGui.SetNextItemWidth(220)
+    local s, moved = ImGui.SliderFloat("World speed##laststand", values.lastStandScale, 0.05, 0.95, "%.2fx")
+    if moved and type(s) == "number" then values.lastStandScale = s; Config.Touch() end
+end
+
 local STOP = "NightCityMenuStop"
 Features.Define({
     id = "stoptime", page = "world", group = "Time",

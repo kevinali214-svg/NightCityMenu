@@ -17,7 +17,7 @@ that folder.
 
 ## Pages
 - **Home**: status tiles, quick actions, your pinned favourites, what is switched on, and a tile for every page
-- **Player**: invulnerability, auto heal, status immunity, fast health regeneration, custom field of view, zoom, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
+- **Player**: invulnerability, auto heal, last stand (slow motion at low health), status immunity, fast health regeneration, custom field of view, zoom, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
   air dash, run speed, noclip, bonus health / armor / RAM, no cooldowns, invisibility, never wanted, wanted level,
   self buffs, quick save
 - **Combat**: infinite ammo, no recoil, fire rate, extra projectiles, bigger magazine, fast reload, bullet effects,
@@ -27,7 +27,7 @@ that folder.
   dropped items, vehicles), target info, threat counter, compass, location markers
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
   quest facts
-- **Inventory**: give any item in the game: search, categories, favourites, give by TweakDB ID
+- **Inventory**: give any item in the game: search, categories, favourites, recently given, give by TweakDB ID
 - **Loot**: loot spawner (random gear by kind, rarity and tier, dropped or given) and loot editor
   (tier of a weapon or piece of clothing; install, replace or remove its mods and attachments)
 - **Vehicles**: repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any

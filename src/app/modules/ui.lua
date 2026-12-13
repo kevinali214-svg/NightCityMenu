@@ -231,6 +231,11 @@ local function DrawSettings()
 
     W.Section("Safety")
     if W.Danger("Disable all features", 200) then Features.DisableAll() end
+    if Features.CanRestore() > 0 then
+        ImGui.SameLine()
+        if W.Button(string.format("Restore (%d)", Features.CanRestore()), 120) then Core.Defer("restore toggles", Features.RestoreAll) end
+        W.Tooltip("Switches the toggles from the last panic back on.")
+    end
     ImGui.SameLine()
     if W.Confirm("resetcfg", "Reset settings", Core.time, 160) then
         Features.DisableAll()

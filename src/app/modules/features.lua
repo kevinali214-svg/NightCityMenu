@@ -100,11 +100,41 @@ function Features.CountActive(page)
     return n
 end
 
+---Switches everything off and remembers what was on, so Restore can bring it back.
 function Features.DisableAll()
+    local were = {}
     for _, f in ipairs(Features.list) do
-        if f.enabled then Features.Set(f, false, true) end
+        if f.enabled then
+            were[#were + 1] = f.id
+            Features.Set(f, false, true)
+        end
     end
-    Core.Notify("All features disabled.", "warn")
+    -- Pressing panic twice must not forget what the first press switched off.
+    if #were > 0 then Features.lastPanic = were end
+    Core.Notify(#were > 0 and string.format("All features disabled (%d). Restore brings them back.", #were) or "All features disabled.", "warn")
+end
+
+---How many toggles the last panic switched off and Restore would bring back.
+function Features.CanRestore()
+    return Features.lastPanic and #Features.lastPanic or 0
+end
+
+---Switches the toggles from the last panic back on.
+function Features.RestoreAll()
+    local were = Features.lastPanic
+    if not were or #were == 0 then Core.Notify("Nothing to restore.", "info") return 0 end
+    if not Core.Player() then Core.Notify("Load a save before restoring your toggles.", "warn") return 0 end
+    local on = 0
+    for _, id in ipairs(were) do
+        local f = Features.byId[id]
+        if f then
+            if not f.enabled then Features.Set(f, true, true) end
+            if f.enabled then on = on + 1 end
+        end
+    end
+    Features.lastPanic = nil
+    Core.Notify(string.format("%d toggle%s restored.", on, on == 1 and "" or "s"))
+    return on
 end
 
 ---Turns every feature off in the game without forgetting it in the config (used when a build is unloaded).

@@ -97,7 +97,7 @@ local function Gather()
 
     local here = player:GetWorldPosition()
     local v = Values()
-    local checkSight = Features.byId.aimbot.enabled and v.aimVisible
+    local checkSight = (Features.byId.aimbot.enabled and v.aimVisible) or (Features.byId.esp.enabled and v.espSight)
     local sps, ts = Game.GetStatPoolsSystem(), Game.GetTargetingSystem()
     local list = Nearby(player, range)
 
@@ -367,7 +367,14 @@ local function PickTarget(part, radius)
                         local locked = entry.key == aim.lockKey
                         -- The target already locked keeps the lock a little outside the circle.
                         if off <= (locked and radius * 1.5 or radius) then
-                            local score = locked and off * 0.5 or off
+                            -- What "best" means is the player's choice; the crosshair breaks ties.
+                            local score = off
+                            if v.aimPriority == 2 then
+                                score = entry.dist * 1000 + off
+                            elseif v.aimPriority == 3 then
+                                score = (entry.health or 1) * 1e6 + off
+                            end
+                            if locked then score = score * 0.5 end
                             if not bestScore or score < bestScore then
                                 best, bestScore = { key = entry.key, x = x, y = y, z = z, sx = sx, sy = sy }, score
                             end
@@ -413,6 +420,7 @@ local aimbot = Features.Define({
 -- ESP overlay ----------------------------------------------------------------------------------------------
 
 local RED, BLUE, BLACK, WHITE = { 1, 0.27, 0.27 }, { 0.35, 0.85, 1 }, { 0, 0, 0 }, { 1, 1, 1 }
+local HIDDEN = { 1, 0.62, 0.2 }       -- an enemy you have no line of sight to
 
 -- Body slots the game gives every humanoid, and the lines between them.
 local JOINTS = { "Head", "Chest", "Hips", "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand",
@@ -501,7 +509,7 @@ end
 local function DrawNpc(dl, npc, entry, v, skeleton)
     local feet = npc:GetWorldPosition()
     local fx, fy, fz = feet.x, feet.y, feet.z
-    local color = entry.hostile and RED or BLUE
+    local color = entry.hostile and ((v.espSight and entry.visible == false) and HIDDEN or RED) or BLUE
 
     -- Cheap test first: someone behind the camera or well off the screen costs no body lookups at all.
     local bx, by, depth = Project(fx, fy, fz)
@@ -645,6 +653,18 @@ local function DrawRadar(dl, v)
         end
     end
 
+    -- What World ESP has found, as small squares.
+    local world = Features.byId.worldesp
+    if v.radarLoot and world and world.enabled and Visuals.things then
+        for _, t in ipairs(Visuals.things) do
+            local kind = Visuals.WORLD_KINDS[t.kind]
+            if kind and v[kind.key] == true and t.dist <= v.radarRange then
+                local px, py = Visuals.RadarPoint(t.x - cam.x, t.y - cam.y, heading.x, heading.y, r, v.radarRange)
+                W.RectFilled(dl, cx + px - 2, cy + py - 2, cx + px + 2, cy + py + 2, Theme.U32(kind.color, 0.9))
+            end
+        end
+    end
+
     Tri(dl, cx, cy - 7, cx - 5, cy + 5, cx + 5, cy + 5, Theme.U32(Theme.current.accent or WHITE))
     if ImGui.ImDrawListAddText then
         Text(dl, cx - r, cy + r + 3, Theme.U32(WHITE, 0.8), Theme.U32(BLACK, 0.8), string.format("%d m", v.radarRange))
@@ -659,6 +679,7 @@ local WORLD_KINDS = {
     item = { label = "Item", color = GREEN, key = "worldItems" },
     vehicle = { label = "Vehicle", color = VIOLET, key = "worldVehicles" },
 }
+Visuals.WORLD_KINDS = WORLD_KINDS
 local MAX_WORLD = 40
 local things = {}           -- nearest first: { id, kind, x, y, z, dist, quest, name }
 Visuals.things = things
@@ -1215,6 +1236,7 @@ end
 aimbot.draw = function()
     Combo("When##aim", "aimMode", { "While aiming down sights", "Whenever a weapon is out" })
     Combo("Aim at##aim", "aimPart", AIM_PARTS)
+    Combo("Prefer##aim", "aimPriority", { "Nearest the crosshair", "Nearest to you", "Lowest health" })
     Slider("Circle##aim", "aimArea", 3, 50, "%d%% of screen height")
     Slider("Range##aim", "aimRange", 10, 150, "%d m")
     Slider("Smoothing##aim", "aimSmooth", 0, 95, "%d%%")
@@ -1235,6 +1257,8 @@ esp.draw = function()
         if i % 2 == 0 then ImGui.SameLine(half) end
         Check(c[1], c[2])
     end
+    Check("Colour by line of sight##esp", "espSight")
+    W.Help("With colour by line of sight, enemies you cannot see from where you stand are orange instead of red.")
     W.Help(string.format("Enemies are red, everyone else blue. The nearest %d NPCs on screen are drawn, and the nearest %d of them get a skeleton.", MAX_DRAWN, MAX_SKELETONS))
     Cost(perf.esp, perf.track)
     W.Help("Cost is per frame for ESP and the aimbot, and per scan (four a second) for the NPC scan. A frame at 60 FPS has 16.7 ms. Skeletons cost the most: switch them off first if this is high.")
@@ -1271,6 +1295,7 @@ radar.draw = function()
     Slider("Range##radar", "radarRange", 10, 200, "%d m")
     Slider("Size##radar", "radarSize", 100, 400, "%d px")
     Combo("Corner##radar", "radarCorner", Visuals.RADAR_CORNERS)
+    Check("Show World ESP finds##radar", "radarLoot")
     W.Help("You are the arrow in the middle and up is the way you look. Enemies are red, everyone else blue; a tick above or below a dot means they are on another floor.")
 end
 
