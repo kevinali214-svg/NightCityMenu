@@ -578,13 +578,21 @@ local function DrawEditor(now)
         for i, g in ipairs(edit.mine) do
             if filter == "" or g.search:find(filter, 1, true) then
                 ImGui.PushID(i)
-                if ImGui.SmallButton("Edit") then
+                -- The row being edited is marked, and brought into view once when the list shrinks.
+                local editing = edit.id ~= nil and edit.row == g
+                if ImGui.SmallButton(editing and "Editing" or "Edit") and not editing then
                     local pick = g
+                    edit.row, edit.rowShown = pick, false
                     Core.Defer("loot editor", function() Loot.Select(pick.id, pick.name, pick.kind) end)
+                end
+                if editing and not edit.rowShown then
+                    edit.rowShown = true
+                    pcall(ImGui.SetScrollHereY, 0.5)
                 end
                 ImGui.SameLine()
                 local col = colors[g.quality]
-                if col then ImGui.TextColored(col[1], col[2], col[3], col[4], g.name) else ImGui.Text(g.name) end
+                local label = (editing and "> " or "") .. g.name
+                if col then ImGui.TextColored(col[1], col[2], col[3], col[4], label) else ImGui.Text(label) end
                 ImGui.SameLine()
                 local kind = tostring(g.kind):gsub("^%a+_", ""):gsub("(%l)(%u)", function(a, b) return a .. " " .. b:lower() end)
                 W.Dim("· " .. kind .. (g.quality ~= "" and (" · " .. g.quality) or ""))

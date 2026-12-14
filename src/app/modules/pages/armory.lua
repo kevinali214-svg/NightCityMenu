@@ -326,7 +326,7 @@ local function DrawRows(def, st, results, first, last)
         if qc then ImGui.PopStyleColor(1) end
         if now ~= selected and not selected then Armory.Select(def, item) end
         ImGui.TableNextColumn()
-        W.Dim(def.vehicles and tostring(item.kind or "") or ItemData.Pretty(item.type))
+        W.Dim(def.vehicles and tostring(item.kind or "") or (ItemData.Pretty(item.type) .. (item.quest and " · quest item" or "")))
         ImGui.TableNextColumn()
         -- Many entries share a name (tiers, crafted and quest versions): the record name tells them apart.
         W.Dim((tostring(item.sid):gsub("^[%w_]+%.", ""):gsub("_", " ")))
@@ -441,6 +441,10 @@ local function DrawItemActions(item)
         W.Dim("quantity")
     end
     local opts = { qty = v.armoryQty, tier = v.armoryTier }
+    if item.quest then
+        ImGui.TextColored(1, 0.72, 0.2, 1, "Quest item")
+        W.Help("The game hands this out during a quest. Giving it to yourself early can leave that quest confused about where you are in it.")
+    end
     if W.Primary("Give", 90) then Armory.Give(item, opts) end
     if gear then
         ImGui.SameLine()
