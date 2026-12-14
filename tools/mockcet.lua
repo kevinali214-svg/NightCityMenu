@@ -2141,6 +2141,15 @@ if not CHAOS then
     check(#LT.last == 6, "six items rolled and given (" .. #LT.last .. ")")
     LT.Drop(4); frame(0.02)
     check(#LT.last == 4, "four items rolled for a drop")
+    local realUpdate = INV.Update
+    INV.Update = function() end                                    -- the item list is still being read
+    cat.state = "building"
+    LT.Give(2); frame(0.02); frame(0.02)
+    check(#LT.last == 4, "a loot press waits while the item list is being read")
+    cat.state = "ready"
+    INV.Update = realUpdate
+    frame(0.02); frame(0.02); frame(0.02)
+    check(#LT.last == 2, "and carries on by itself once the list is ready (" .. #LT.last .. ")")
     cfg.values.lootKind, cfg.values.lootRarity = 4, 1
     LT.Give(3); frame(0.02)                                        -- nothing matches: a warning, not an error
     check(#LT.PartsFor({ key = "scope" }, "") == 1 and #LT.PartsFor({ key = "muzzle" }, "") == 0, "parts are matched to their slot")

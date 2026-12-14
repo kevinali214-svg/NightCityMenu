@@ -63,11 +63,20 @@ function Loot.Pool(kind, rarity)
     return out
 end
 
-local function CatalogueReady()
+---Whether the item list is read. When it is not, reading starts and `again` is run once it is done,
+---so the first press of a loot button is not thrown away. (Seen in game: the list was ready within
+---the same second, and the press had to be repeated.) Gives up after about 15 seconds of frames.
+local function CatalogueReady(again, tries)
     local catalogue = Inventory.Catalogue()
     if catalogue.state == "ready" then return true end
     if catalogue.state ~= "building" then Inventory.StartBuild() end
-    Core.Notify("Reading the game's item list first: try again in a few seconds.", "info")
+    tries = tries or 0
+    if tries == 0 then Core.Notify("Reading the game's item list first: your loot follows in a moment.", "info") end
+    if again and tries < 900 then
+        Core.Defer("loot wait", function() again(tries + 1) end)
+    elseif again then
+        Core.Notify("The game's item list did not finish reading. Try the loot button again.", "warn")
+    end
     return false
 end
 
@@ -139,11 +148,11 @@ end
 Loot.ApplyTier, Loot.TierOf = ApplyTier, TierOf
 
 ---Rolls loot straight into the inventory.
-function Loot.Give(count)
+function Loot.Give(count, tries)
     Core.Defer("loot", function()
         local player = Core.Player()
         if not player then Core.Notify("Load a save first.", "warn") return end
-        if not CatalogueReady() then return end
+        if not CatalogueReady(function(n) Loot.Give(count, n) end, tries) then return end
         local rolled = Roll(count)
         if not rolled then Core.Notify("Nothing in the game matches that kind and rarity.", "warn") return end
         local given = GiveRolled(player, rolled)
@@ -163,11 +172,11 @@ function Loot.DropOwned(player, itemID)
 end
 
 ---Rolls loot and drops it on the ground in front of the player.
-function Loot.Drop(count)
+function Loot.Drop(count, tries)
     Core.Defer("loot drop", function()
         local player = Core.Player()
         if not player then Core.Notify("Load a save first.", "warn") return end
-        if not CatalogueReady() then return end
+        if not CatalogueReady(function(n) Loot.Drop(count, n) end, tries) then return end
         local rolled = Roll(count)
         if not rolled then Core.Notify("Nothing in the game matches that kind and rarity.", "warn") return end
 
