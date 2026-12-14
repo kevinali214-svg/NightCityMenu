@@ -312,6 +312,14 @@ local function ReadGun(player, aiming, dt)
         offYaw = (math.deg(math.atan2(-fx, fy)) - math.deg(math.atan2(-cam.fx, cam.fy)) + 180) % 360 - 180
         offPitch = math.deg(math.asin(Core.Clamp(fz, -1, 1))) - math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
     end
+    -- Measured in game: the weapon stays with the body. While the aimbot has the camera turned on the
+    -- shoulders, the weapon is off the view by that whole turn (up to 38 degrees seen), which is not
+    -- sway. Taken for sway it was steered by, which turned the camera further, which grew the reading:
+    -- the gun drifted away from the target the longer the lock was held.
+    if offYaw then
+        offYaw = (offYaw + (aim.camYaw or 0) + 180) % 360 - 180
+        if aim.pendingBack or (Core.time - (aim.handAt or -1)) < 0.05 then offYaw = nil end   -- mid hand-over
+    end
     -- More than a few degrees is not sway: the gun is being raised, reloaded or kicked by a shot.
     -- Those moments are skipped and the last steady reading fades out instead of being chased.
     if not offYaw or math.abs(offYaw) > 3 or math.abs(offPitch) > 3 then
@@ -443,7 +451,28 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     -- The view is turned so that the gun, not the middle of the screen, ends up on the target.
     wantYaw, wantPitch = wantYaw - (aim.steerYaw or 0), wantPitch - (aim.steerPitch or 0)
     local dyaw = (wantYaw - curYaw + 180) % 360 - 180
-    local yaw, pitch = curYaw + dyaw * k, curPitch + (wantPitch - curPitch) * k
+    local yaw = curYaw + dyaw * k
+    -- Up and down. The angle is worked out from the angle last asked for, not from the angle seen:
+    -- a shot kicks the view up, and closing "part of the gap from where the view is" on every frame
+    -- left the view sitting above the target by the kick times three for as long as you fired.
+    -- The kick itself is what the view shows beyond the angle set a frame earlier; it is taken off.
+    if fresh or not aim.held or not aim.cmdPitch then
+        aim.cmdPitch, aim.kick, aim.kickStuck = curPitch, 0, 0
+    else
+        local kick = curPitch - (aim.setPitch or curPitch) * (aim.setCos or 1)
+        -- Not around a body turn: that pulls the view level for a frame or two, which is not a kick.
+        local turning = aim.pendingBack or aim.frame - (aim.handFrame or -10) <= 4
+        if math.abs(kick) < 12 and not turning then aim.kick = aim.kick + (kick - aim.kick) * 0.4 end
+        aim.kick = Core.Clamp(aim.kick, -6, 6)
+        -- Pinned at the limit for a second means the reading is not a kick: stop using it.
+        aim.kickStuck = math.abs(aim.kick) >= 5.9 and aim.kickStuck + 1 or 0
+        if aim.kickStuck > 60 and not aim.noKick then
+            aim.noKick = true
+            Core.Log("warn", "Aimbot: recoil reading did not settle, recoil is no longer taken off")
+        end
+    end
+    aim.cmdPitch = aim.cmdPitch + (wantPitch - aim.cmdPitch) * k
+    local pitch = aim.cmdPitch - (aim.noKick and 0 or aim.kick)
 
     local camera = player:GetFPPCameraComponent()
     if not aim.held then
@@ -457,6 +486,7 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     -- is the angle set times the cosine of that turn (set -3.81, seen -3.46 at 24.7 degrees).
     local turnCos = math.max(math.cos(math.rad(aim.camYaw or 0)), 0.5)
     pitch = Core.Clamp(pitch / turnCos, aim.pitchMin, aim.pitchMax)
+    aim.setPitch, aim.setCos = pitch, turnCos
     camera.pitchMin, camera.pitchMax = pitch, pitch
     aim.frame = aim.frame + 1
 
@@ -470,13 +500,42 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
             -- Far round to one side the picture starts to lean, so the body is turned to catch up in
             -- one step. That turn lands a frame after it is asked for, so the camera is straightened
             -- on the next frame: doing both at once flicked the view by the whole angle.
-            if aim.pendingBack then
-                aim.camYaw, aim.pendingBack = aim.camYaw - aim.pendingBack, nil
-            elseif math.abs(aim.camYaw) > 45 then
-                QueueTurn(player, curYaw)
-                aim.pendingBack = aim.camYaw
+            -- The weapon and arms stay with the body, so the body is brought round as soon as the
+            -- camera is a few degrees off it: otherwise the gun slides off to the side of the screen
+            -- while the shots still go to the middle. Not more often than a few times a second: every
+            -- such turn takes over walking for a moment.
+            local bf = player:GetWorldForward()
+            local bodyYaw = math.deg(math.atan2(-bf.x, bf.y))
+            local turn = aim.pendingBack
+            -- Traced in game: on the picture after a body turn is asked for the game holds the view
+            -- level whatever up/down angle is set (seen +0.01 with -1.61 set), and often partly on the
+            -- one after. Aimed at someone lower or higher, that was a jolt on every turn. For those
+            -- pictures the camera itself is tilted by the missing angle.
+            local tilt = 0
+            if turn then
+                if turn.n == 0 then tilt = pitch elseif turn.n == 1 then tilt = pitch * 0.6 end
+                -- Traced in game over ten turns: the body has made 0.92 of the turn by the first
+                -- picture after it was asked for and 0.98 by the second. The camera is straightened
+                -- by the same share each time (straightening it all at once flicked the view by the
+                -- missing part, a third of a degree), and then by what the body really did.
+                turn.n = turn.n + 1
+                local done
+                if turn.n == 1 then done = turn.by * 0.92
+                elseif turn.n == 2 then done = turn.by * 0.98
+                else
+                    done = (bodyYaw - turn.from + 180) % 360 - 180
+                    if math.abs(done - turn.by) > math.abs(turn.by) * 0.5 + 0.5 then done = turn.by end   -- the player turned too
+                    aim.pendingBack = nil
+                end
+                aim.camYaw, turn.applied = aim.camYaw - (done - turn.applied), done
+            elseif math.abs(aim.camYaw) > 3 and Core.time - (aim.handAt or -1) > 0.15 then
+                -- A little ahead of a crossing target, so the camera swings through straight.
+                local ahead = Core.Clamp((aim.rateYaw or 0) * 0.07, -2.5, 2.5)
+                QueueTurn(player, curYaw + ahead)
+                aim.pendingBack = { from = bodyYaw, by = aim.camYaw + ahead, applied = 0, n = 0 }
+                aim.handAt, aim.handFrame = Core.time, aim.frame
             end
-            camera:SetLocalOrientation(EulerAngles.new(0, 0, aim.camYaw):ToQuat())
+            camera:SetLocalOrientation(EulerAngles.new(0, tilt, aim.camYaw):ToQuat())
         end)
         if okCam then return end
         aim.noCamTurn, aim.camYaw, aim.pendingBack = true, 0, nil
