@@ -246,17 +246,97 @@ end
 
 Core.OnSessionStart(function() quest.at, quest.target = -math.huge, nil end)
 
----Teleports to the tracked quest objective's nearest marker.
-function Teleport.ToQuest()
+---Where to arrive for a marker: `standoff` metres short of it, on the side `here` is on, turned
+---`angle` degrees round the marker.
+function Teleport.ShortOf(marker, here, standoff, angle)
+    local ux, uy = here.x - marker.x, here.y - marker.y
+    local d = math.sqrt(ux * ux + uy * uy)
+    if d < 0.01 then ux, uy, d = 1, 0, 1 end
+    ux, uy = ux / d, uy / d
+    local a = math.rad(angle or 0)
+    local rx, ry = ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)
+    return { x = marker.x + rx * standoff, y = marker.y + ry * standoff, z = marker.z }
+end
+
+local SETTLE_ANGLES = { 0, 25, -25, 50, -50, 80, -80, 120, -120 }
+
+---Once the area around the arrival point has loaded, the player is put on walkable ground at the
+---same distance from the marker. Tried a few times: far-away ground is not known right after arriving.
+local function SettleShortOf(marker, from, standoff, arrival, try)
+    local player = Core.Player()
+    if not player then return end
+    local now = player:GetWorldPosition()
+    -- Where the player is a second after arriving is where they landed; moved on from there since
+    -- means they are already walking or driving, and are left alone.
+    if try == 1 then arrival = { x = now.x, y = now.y } end
+    if (now.x - arrival.x) ^ 2 + (now.y - arrival.y) ^ 2 > 36 then return end
+    local Entities = require("modules/entities")
+    -- Seen in game: a marker on an upper floor (an apartment) drops you to the street below it, which
+    -- is fine. Where you came to rest is checked first, and only if that is not walkable ground are
+    -- other spots at the same distance tried, at the marker's height and then at yours.
+    local okHere, here = pcall(Entities.GroundAt, now, now)
+    if okHere and here then
+        Core.Notify(string.format("You are on walkable ground %.0f m from the objective. Walk in from here.",
+            math.sqrt((now.x - marker.x) ^ 2 + (now.y - marker.y) ^ 2)), "ok")
+        return
+    end
+    for _, level in ipairs({ marker.z, now.z }) do
+        for _, angle in ipairs(SETTLE_ANGLES) do
+            local spot = Teleport.ShortOf(marker, from, standoff, angle)
+            spot.z = level
+            local ok, ground = pcall(Entities.GroundAt, spot, spot)
+            if ok and ground then
+                local gx, gy, gz
+                pcall(function() gx, gy, gz = ground.x, ground.y, ground.z end)
+                if type(gx) == "number" and type(gz) == "number" then
+                    Teleport.To({ x = gx, y = gy, z = gz + 0.3, yaw = player:GetWorldYaw() }, nil, true)
+                    Core.Notify(string.format("Moved onto walkable ground %.0f m from the objective. Walk in from here.", standoff), "ok")
+                    return
+                end
+            end
+        end
+    end
+    if try < 4 then
+        Core.After(1.2, "quest arrival", function() SettleShortOf(marker, from, standoff, arrival, try + 1) end)
+    else
+        Core.Notify("No walkable ground found at the arrival point: you may be on a roof or behind a wall. TP back undoes it.", "warn")
+    end
+end
+
+---Teleports towards the tracked quest objective's nearest marker and stops short of it, on the side
+---you are coming from, so that you walk into whatever the quest is waiting for there. The game does
+---not tell scripts where a quest's trigger areas are or how big, so the distance is the player's
+---choice. `exact` lands on the marker itself, as this used to.
+function Teleport.ToQuest(exact)
     quest.at = -math.huge                  -- read it fresh: the tracked quest may just have changed
     local q = Teleport.QuestTarget()
     if not q then
         Core.Notify("No quest marker: track a quest in the journal. Objectives without a map marker cannot be reached this way.", "warn")
         return false
     end
-    return Core.WithPlayer("Teleport", function(player)
-        Protect(player, 10)
-        Teleport.To({ x = q.x, y = q.y, z = q.z + 1.5, yaw = player:GetWorldYaw() }, "quest objective")
+    local player = Core.Player()
+    if not player then return false end
+    local here = player:GetWorldPosition()
+    local standoff = Core.Clamp(tonumber(Config.data.values.questStandoff) or 25, 5, 100)
+    if exact then
+        return Core.WithPlayer("Teleport", function(p)
+            Protect(p, 10)
+            Teleport.To({ x = q.x, y = q.y, z = q.z + 1.5, yaw = p:GetWorldYaw() }, "quest objective (on the marker)")
+        end)
+    end
+    local from = { x = here.x, y = here.y, z = here.z }
+    local d = math.sqrt((here.x - q.x) ^ 2 + (here.y - q.y) ^ 2)
+    if d <= standoff + 3 then
+        Core.Notify(string.format("The objective is %.0f m away: walk the rest, so the quest sees you arrive.", d), "info")
+        return false
+    end
+    return Core.WithPlayer("Teleport", function(p)
+        Protect(p, 12)
+        local arrival = Teleport.ShortOf(q, from, standoff, 0)
+        -- Facing the objective.
+        local yaw = math.deg(math.atan2(-(q.x - arrival.x), q.y - arrival.y))
+        Teleport.To({ x = arrival.x, y = arrival.y, z = q.z + 1.5, yaw = yaw }, string.format("%.0f m short of the quest objective", standoff))
+        Core.After(1.0, "quest arrival", function() SettleShortOf(q, from, standoff, arrival, 1) end)
     end)
 end
 
@@ -357,10 +437,20 @@ local function DrawTravel()
     W.Section("Travel", travel.pin and string.format("pin at %.0f, %.0f, %.0f", travel.pin.x, travel.pin.y, travel.pin.z) or "no map pin yet")
     if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
     ImGui.SameLine()
-    if W.Button("Teleport to quest objective") then Core.Defer("teleport to quest", Teleport.ToQuest) end
-    W.Tooltip("Goes to the nearest marker of the quest you are tracking. Arriving early can skip steps a quest expects, so save first.")
+    if W.Button("Teleport to quest objective") then Core.Defer("teleport to quest", function() Teleport.ToQuest() end) end
+    W.Tooltip("Stops short of the nearest marker of the quest you are tracking, on the side you come from, and puts you on walkable ground there. You walk the last stretch, so the quest sees you arrive. Skipping ahead can still confuse a quest: save first.")
     ImGui.SameLine()
     if W.Button("Teleport to where I look") then Core.Defer("teleport to look", Teleport.ToLook) end
+    do
+        local values = Config.data.values
+        ImGui.SetNextItemWidth(160)
+        local m, used = ImGui.SliderInt("##queststandoff", values.questStandoff or 25, 5, 100, "stop %d m short")
+        if used then values.questStandoff = m; Config.Touch() end
+        W.Tooltip("How far from the quest marker you arrive. The game does not tell mods where a quest's trigger areas are, so pick more for big outdoor objectives and less indoors.")
+        ImGui.SameLine()
+        if ImGui.SmallButton("Onto the marker instead") then Core.Defer("teleport to quest exact", function() Teleport.ToQuest(true) end) end
+        W.Tooltip("Lands on the marker itself. This can put you inside the area a quest expects you to walk into, and some quests then do not continue.")
+    end
     if W.Button(Teleport.beacon and "Move beacon here" or "Drop a beacon here") then Core.Defer("beacon", Teleport.SetBeacon) end
     if Teleport.beacon then
         ImGui.SameLine()

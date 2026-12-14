@@ -1933,7 +1933,36 @@ if not CHAOS then
             local before = world.teleports
             local went = TP5.ToQuest()
             frame(0.1)
-            if not CHAOS then check(went ~= false and world.teleports == before + 1, "quest marker: teleporting goes to the objective") end
+            if not CHAOS then check(went ~= false and world.teleports == before + 1, "quest marker: teleporting goes towards the objective") end
+            local short = TP5.ShortOf({ x = 100, y = 0, z = 5 }, { x = 0, y = 0, z = 0 }, 25, 0)
+            check(math.abs(short.x - 75) < 0.01 and math.abs(short.y) < 0.01, "quest marker: the arrival point is short of the marker, on the side you come from")
+            local side = TP5.ShortOf({ x = 100, y = 0, z = 5 }, { x = 0, y = 0, z = 0 }, 25, 90)
+            check(math.abs(math.sqrt((side.x - 100) ^ 2 + side.y ^ 2) - 25) < 0.01, "quest marker: other arrival points keep the same distance")
+            if not BARE and not CHAOS then
+                for _ = 1, 14 do frame(0.1) end
+                check(world.teleports == before + 1, "quest marker: landing on walkable ground leaves you where you are (" .. (world.teleports - before) .. ")")
+                local here2 = Game.GetPlayer():GetWorldPosition()
+                local realGround = Game.GetNavigationSystem
+                local asked = 0
+                Game.GetNavigationSystem = function()
+                    return obj({ GetNearestNavmeshPointBelowOnlyHumanNavmesh = function(_, probe)
+                        asked = asked + 1
+                        if asked == 1 then return { x = 0, y = 0, z = 0 } end            -- where you landed: not walkable
+                        return { x = probe.x, y = probe.y, z = probe.z - 1 }
+                    end }, "navigation")
+                end
+                local n1 = world.teleports
+                TP5.ToQuest()
+                for _ = 1, 14 do frame(0.1) end
+                check(world.teleports == n1 + 2 and asked >= 2, "quest marker: landing somewhere unwalkable moves you onto walkable ground (" .. (world.teleports - n1) .. ")")
+                Game.GetNavigationSystem = realGround
+                cfg.values.questStandoff = 100
+                check(TP5.ToQuest() == false, "quest marker: no teleport when you are already nearer than the stopping distance")
+                cfg.values.questStandoff = 25
+                local n = world.teleports
+                TP5.ToQuest(true); frame(0.1)
+                check(world.teleports == n + 1, "quest marker: landing on the marker is still possible when asked for")
+            end
         end
         world.objectivePositions = { [4242] = {} }
         settle()

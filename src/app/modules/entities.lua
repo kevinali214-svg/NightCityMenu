@@ -762,4 +762,5 @@ function E.Unload()
     E.frozen, E.godded, E.queue = {}, {}, {}
 end
 
+E.GroundAt = GroundAt
 return E
