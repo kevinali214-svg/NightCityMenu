@@ -414,6 +414,10 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     local curYaw = math.deg(math.atan2(-cam.fx, cam.fy))
     local curPitch = math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
 
+    -- The game's own look-at request (TargetingSystem:LookAt) would turn the player the way mouse input
+    -- does, but its request is an out-parameter and cannot be handed over from here (tried in game:
+    -- "Function 'LookAt' requires 1 parameter(s)").
+
     -- Smoothing 0 snaps; more of it closes only part of the gap on each frame.
     local smooth = Core.Clamp((Values().aimSmooth or 0) / 100, 0, 0.95)
     dt = Core.Clamp(tonumber(dt) or 0.016, 0.002, 0.1)
@@ -528,9 +532,11 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
                     aim.pendingBack = nil
                 end
                 aim.camYaw, turn.applied = aim.camYaw - (done - turn.applied), done
-            elseif math.abs(aim.camYaw) > 3 and Core.time - (aim.handAt or -1) > 0.15 then
+            elseif math.abs(aim.camYaw) > 1.2 and Core.time - (aim.handAt or -1) > 0.09 then
+                -- Seen in play: at 3 degrees the gun visibly slid to one side of the sights and then
+                -- popped back on each turn. The body is now brought round at just over a degree.
                 -- A little ahead of a crossing target, so the camera swings through straight.
-                local ahead = Core.Clamp((aim.rateYaw or 0) * 0.07, -2.5, 2.5)
+                local ahead = Core.Clamp((aim.rateYaw or 0) * 0.05, -1, 1)
                 QueueTurn(player, curYaw + ahead)
                 aim.pendingBack = { from = bodyYaw, by = aim.camYaw + ahead, applied = 0, n = 0 }
                 aim.handAt, aim.handFrame = Core.time, aim.frame
