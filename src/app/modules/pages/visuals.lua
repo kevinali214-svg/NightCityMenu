@@ -565,6 +565,8 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     end
 end
 
+aim.turnTo = TurnTo      -- for the tests
+
 ---The point to aim at on one NPC, or nil.
 -- Where each enemy's head or chest was last found, as an offset from where they stand. The game does
 -- not answer the body-part lookup on every frame; guessing a standing height on those frames threw

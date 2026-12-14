@@ -1571,6 +1571,94 @@ if not CHAOS then
     check(F.byId.aimbot.enabled, "the aimbot stays on while it runs")
     for _, id in ipairs({ "aimbot", "esp", "chams" }) do F.Set(id, false, true) end
     check(VZ.aim.held == false, "the aimbot gives the camera back when it is switched off")
+
+    -- The aimbot's turning, run against the game as it was measured: a body turn is 0.92 done on the
+    -- next picture and 0.98 on the one after, the view is held level on the picture after a turn is
+    -- asked for, and the camera's own turn and tilt show at once.
+    do
+        local CoreA = M("modules/core")
+        local realEuler, realAdjust, realEvent = EulerAngles, AdjustTransformWithDurations, PSMPostponedParameterScriptable
+        local function simulate(rate, height, seconds)
+            local aimS = VZ.aim
+            for _, key in ipairs({ "camYaw", "pendingBack", "wYaw", "wPitch", "cmdPitch", "extra", "steerYaw", "steerPitch",
+                "offYaw", "offPitch", "handAt", "handFrame", "noCamTurn", "noKick", "kick", "setPitch", "setCos" }) do aimS[key] = nil end
+            aimS.held, aimS.frame = false, 0
+            local body, camYaw, tilt, setPitch = 0, 0, 0, 0
+            local turns, asked = {}, 0
+            EulerAngles = { new = function(_, pitch, yaw) local e = { pitch = pitch, yaw = yaw }; e.ToQuat = function() return e end; return e end }
+            AdjustTransformWithDurations = { new = function()
+                return { SetPosition = function() end, SetSlideDuration = function() end, SetRotationDuration = function() end,
+                    SetRotation = function(self, q) self.yaw = q.yaw end }
+            end }
+            PSMPostponedParameterScriptable = { new = function() return {} end }
+            local camera = { pitchMin = -80, pitchMax = 80, SetLocalOrientation = function(_, q) camYaw, tilt = q.yaw, q.pitch end }
+            local player
+            player = {
+                GetFPPCameraComponent = function() return camera end,
+                GetWorldForward = function() return { x = -math.sin(math.rad(body)), y = math.cos(math.rad(body)), z = 0 } end,
+                GetWorldPosition = function() return { x = 0, y = 0, z = 0 } end,
+                GetActiveWeapon = function() return nil end,
+                QueueEvent = function(_, event)
+                    asked = asked + 1
+                    turns[#turns + 1] = { from = body, by = (event.value.yaw - body + 180) % 360 - 180, age = 0 }
+                end,
+            }
+            local dt, t, stats = 1 / 60, 0, { n = 0, yaw = 0, pitch = 0, maxPitch = 0, maxCam = 0, maxYaw = 0 }
+            local viewYaw, viewPitch = 0, 0
+            for i = 1, math.floor(seconds / dt) do
+                t = t + dt
+                CoreA.time = (CoreA.time or 0) + dt
+                local angle = rate * t
+                local x, y, z = -math.sin(math.rad(angle)) * 10, math.cos(math.rad(angle)) * 10, height
+                c.x, c.y, c.z = 0, 0, 0
+                c.fx = -math.sin(math.rad(viewYaw)) * math.cos(math.rad(viewPitch))
+                c.fy = math.cos(math.rad(viewYaw)) * math.cos(math.rad(viewPitch))
+                c.fz = math.sin(math.rad(viewPitch))
+                VZ.aim.turnTo(player, x, y, z, dt, true, i == 1)
+                -- the picture the game then shows
+                local hold = 0
+                for n = #turns, 1, -1 do
+                    local turn = turns[n]
+                    turn.age = turn.age + 1
+                    local share = turn.age == 1 and 0 or turn.age == 2 and 0.92 or turn.age == 3 and 0.98 or 1
+                    if turn.age == 2 then hold = 1 elseif turn.age == 3 then hold = math.max(hold, 0.6) end
+                    body = turn.from + turn.by * share
+                    if share == 1 then turn.from = nil; table.remove(turns, n) end
+                end
+                viewYaw = body + camYaw
+                viewPitch = camera.pitchMin * math.cos(math.rad(camYaw)) * (1 - hold) + tilt
+                if t > 0.6 then
+                    local ey = (angle - viewYaw + 180) % 360 - 180
+                    local ep = math.deg(math.atan2(height, 10)) - viewPitch
+                    stats.n, stats.yaw, stats.pitch = stats.n + 1, stats.yaw + math.abs(ey), stats.pitch + math.abs(ep)
+                    stats.maxYaw, stats.maxPitch = math.max(stats.maxYaw, math.abs(ey)), math.max(stats.maxPitch, math.abs(ep))
+                    stats.maxCam = math.max(stats.maxCam, math.abs(camYaw))
+                end
+            end
+            stats.asked = asked
+            VZ.aim.held = false
+            EulerAngles, AdjustTransformWithDurations, PSMPostponedParameterScriptable = realEuler, realAdjust, realEvent
+            return stats
+        end
+        local smoothWas = cfg.values.aimSmooth
+        cfg.values.aimSmooth = 4
+        local okSim, s = pcall(simulate, 20, -1, 4)
+        check(okSim, "aimbot turning runs against the measured game (" .. tostring(s) .. ")")
+        if okSim then
+            local line = string.format("sideways %.2f (max %.2f), up/down max %.2f, camera max %.2f off the body, %d body turns",
+                s.yaw / s.n, s.maxYaw, s.maxPitch, s.maxCam, s.asked)
+            check(s.yaw / s.n < 0.6 and s.maxYaw < 1.2, "aimbot stays on a target crossing at 20 degrees a second (" .. line .. ")")
+            check(s.maxPitch < 0.3, "aimbot: body turns do not jolt the view up or down (" .. line .. ")")
+            check(s.maxCam < 2.5 and s.asked >= 5, "aimbot: the body follows the camera, so the gun stays on the sights (" .. line .. ")")
+        end
+        local okStill, st = pcall(simulate, 0, -1, 2)
+        check(okStill, "aimbot holds a still target (" .. tostring(st) .. ")")
+        if okStill then
+            check(st.maxYaw < 0.05 and st.maxPitch < 0.05 and st.asked == 0,
+                string.format("aimbot rests on a still target without turning the body (off by %.3f / %.3f, %d turns)", st.maxYaw, st.maxPitch, st.asked))
+        end
+        cfg.values.aimSmooth = smoothWas
+    end
     cfg.values.aimMode, cfg.values.espWho, cfg.values.chamsWho = 1, 1, 1
 
     -- Radar, crosshair and off-screen arrows draw without errors in every shape and corner

@@ -54,6 +54,23 @@ to load in the game, the loader keeps the previous build running and shows the e
   - `GetDesiredSize` of an ink image returns the size it was given, not the picture's own. Only a widget that
     sizes itself (`SetFitToContent(true)`) and is drawn at an opacity above zero reports the real size; the
     picture module keeps a 1% copy for that.
+  - Aimbot (`pages/visuals.lua`), all traced frame by frame in game:
+    - Turning the camera (`SetLocalOrientation` on the FPP camera component) shows at once and leaves walking alone.
+      The weapon and arms stay with the body, so the gun's `GetWorldForward()` is off the view by the camera's turn;
+      shots still go to the middle of the view. The body is brought round once the camera is just over a degree off it.
+    - A body turn (`adjustTransform`, rotation 0.01 s) is about 0.92 done on the next update and 0.98 on the one after,
+      and takes over walking while it runs. On the picture after it is asked for the game holds the view level
+      whatever `pitchMin/pitchMax` say; a tilt on the camera's local orientation adds to the view and covers that.
+    - `pitchMin = pitchMax` pins the up/down angle exactly, one frame later.
+    - While aiming down sights the picture is zoomed but the reported field of view is not; the zoom is measured from
+      the game's own projection.
+    - `TargetingSystem:LookAt` cannot be called from Lua (its request is an out-parameter).
+  - The game has no script API for a quest's trigger areas. Quest teleports stop short of the marker instead
+    (`Teleport.ToQuest`) and check for walkable ground with the navigation system
+    (`GetNearestNavmeshPointBelowOnlyHumanNavmesh`, wrapped by `Entities.GroundAt`).
+  - `IsPausedState` cached in `Core.cache` is only refreshed while the game runs; overlays ask `Core.Paused()`.
+  - What a mod or quickhack does is text on its `OnAttach()` / `OnEquip()` packages (`UIData()`), with `{int_N}`,
+    `{float_N}` and `{stat_N}` placeholders (`D.Effects` in `modules/itemdata.lua`).
 - The Armory page (`pages/armory.lua`) owns everything about items: its Quick give and Loot roll tabs draw parts of
   `pages/inventory.lua` and `pages/loot.lua`, which are no longer pages of their own.
 - Game pictures (`modules/picture.lua`) are widgets on the game's HUD layer, reached through Codeware. Pages only call
