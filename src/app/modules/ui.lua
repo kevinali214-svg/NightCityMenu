@@ -741,7 +741,7 @@ end
 
 function UI.DrawHud()
     local s = Config.data.settings
-    if Core.overlayOpen or not Core.InGame() or Core.cache.paused then return end
+    if Core.overlayOpen or not Core.InGame() or Core.cache.paused or Core.Paused() then return end
     local active = s.hud and Features.ActiveList() or {}
     local c = Core.cache
     local info = s.hudInfo and c.valid and c.pos

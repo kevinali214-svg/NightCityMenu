@@ -443,11 +443,13 @@ local function DrawTravel()
     if W.Button("Teleport to where I look") then Core.Defer("teleport to look", Teleport.ToLook) end
     do
         local values = Config.data.values
-        ImGui.SetNextItemWidth(160)
-        local m, used = ImGui.SliderInt("##queststandoff", values.questStandoff or 25, 5, 100, "stop %d m short")
+        ImGui.SetNextItemWidth(240 * (tonumber(Config.data.settings.fontScale) or 1))
+        local m, used = ImGui.SliderInt("##queststandoff", values.questStandoff or 25, 5, 100, "%d m")
+        ImGui.SameLine()
+        W.Dim("short of the quest marker")
+        ImGui.SameLine()
         if used then values.questStandoff = m; Config.Touch() end
         W.Tooltip("How far from the quest marker you arrive. The game does not tell mods where a quest's trigger areas are, so pick more for big outdoor objectives and less indoors.")
-        ImGui.SameLine()
         if ImGui.SmallButton("Onto the marker instead") then Core.Defer("teleport to quest exact", function() Teleport.ToQuest(true) end) end
         W.Tooltip("Lands on the marker itself. This can put you inside the area a quest expects you to walk into, and some quests then do not continue.")
     end

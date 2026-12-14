@@ -162,6 +162,26 @@ function Core.RunDeferred()
 end
 
 ---Runs fn once, `seconds` from now (checked on every game update).
+---True while the game is paused or a full-screen menu is up (pause menu, map, inventory). Asked of
+---the game directly, at most ten times a second: the cached copy is only refreshed while the game
+---runs, so it still said "not paused" on the pause menu and the overlays were drawn over it.
+local pausedAt, pausedValue = -1, false
+function Core.Paused()
+    local now = os.clock()
+    if now - pausedAt < 0.1 then return pausedValue end
+    pausedAt = now
+    local paused = false
+    pcall(function() paused = Game.GetTimeSystem():IsPausedState() == true end)
+    if not paused then
+        pcall(function()
+            local defs = GetAllBlackboardDefs()
+            paused = Game.GetBlackboardSystem():Get(defs.UI_System):GetBool(defs.UI_System.IsInMenu) == true
+        end)
+    end
+    pausedValue = paused
+    return paused
+end
+
 function Core.After(seconds, label, fn)
     Core.delayed = Core.delayed or {}
     table.insert(Core.delayed, { at = Core.time + seconds, label = label, fn = fn })

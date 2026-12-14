@@ -1739,7 +1739,7 @@ function Visuals.DrawOverlay()
     if not (esp.enabled or circle or radar.enabled or crosshair.enabled or worldEsp.enabled or targetInfo.enabled or threat.enabled
             or compass.enabled or markers.enabled or WantsHits() or speedometer.enabled or vitalsFeature.enabled)
         or not Core.InGame() or not W.hasDrawList then return end
-    if Core.cache.paused then return end      -- not over the pause menu, map or inventory
+    if Core.cache.paused or Core.Paused() then return end      -- not over the pause menu, map or inventory
     local player = Core.Player()
     if not player then return end
     local ok, read = pcall(ReadCamera, player)
