@@ -397,19 +397,51 @@ end
 
 aim.handOver = QueueTurn
 
-local function TurnTo(player, x, y, z, dt, aiming)
+local function TurnTo(player, x, y, z, dt, aiming, fresh)
     local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
     local flat = math.sqrt(dx * dx + dy * dy)
     if flat < 0.05 then return end
     local wantYaw, wantPitch = math.deg(math.atan2(-dx, dy)), math.deg(math.atan2(dz, flat))
-    -- The view is turned so that the gun, not the middle of the screen, ends up on the target.
-    wantYaw, wantPitch = wantYaw - (aim.steerYaw or 0), wantPitch - (aim.steerPitch or 0)
+    local rawYaw, rawPitch = wantYaw, wantPitch
     local curYaw = math.deg(math.atan2(-cam.fx, cam.fy))
     local curPitch = math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
 
     -- Smoothing 0 snaps; more of it closes only part of the gap on each frame.
     local smooth = Core.Clamp((Values().aimSmooth or 0) / 100, 0, 0.95)
-    local k = smooth <= 0 and 1 or Core.Clamp((tonumber(dt) or 0.016) * (2 + 28 * (1 - smooth)), 0.02, 1)
+    dt = Core.Clamp(tonumber(dt) or 0.016, 0.002, 0.1)
+    local k = smooth <= 0 and 1 or Core.Clamp(dt * (2 + 28 * (1 - smooth)), 0.02, 1)
+
+    -- Closing part of the gap each frame trails behind anything that keeps moving (measured in game:
+    -- 0.65 degrees behind a target crossing the view, a head's width at 20 m). How fast the target's
+    -- direction changes is tracked, and the aim is put ahead by exactly what the smoothing would lose,
+    -- plus the one frame the game takes to show a new angle.
+    if fresh or not aim.wYaw then
+        aim.rateYaw, aim.ratePitch = 0, 0
+    else
+        local ry = ((rawYaw - aim.wYaw + 180) % 360 - 180) / dt
+        local rp = (rawPitch - aim.wPitch) / dt
+        if math.abs(ry) < 400 and math.abs(rp) < 400 then      -- a jump is a new position, not a speed
+            aim.rateYaw = aim.rateYaw + (ry - aim.rateYaw) * 0.2
+            aim.ratePitch = aim.ratePitch + (rp - aim.ratePitch) * 0.2
+        end
+    end
+    aim.wYaw, aim.wPitch = rawYaw, rawPitch
+    local kYaw = aim.noCamTurn and k or math.min(k, 0.6)
+    -- What is still left over (measured: 0.2 to 0.4 degrees behind at 20 degrees a second; with this
+    -- within 0.15 degrees over six strafing passes) is the
+    -- weapon trailing the view and the game's own delay. It is learned as a time: while the target
+    -- crosses, the gun being behind adds to it, being ahead takes from it. It only scales how far
+    -- ahead of a moving target the aim goes and is capped, so it cannot run away with the view.
+    local gunYaw = ((rawYaw - (curYaw + (aim.offYaw or 0))) + 180) % 360 - 180
+    if not fresh and math.abs(aim.rateYaw) > 4 and math.abs(gunYaw) < 3 then
+        local behind = gunYaw * (aim.rateYaw > 0 and 1 or -1)
+        aim.extra = Core.Clamp((aim.extra or 0) + behind * dt * 0.06, 0, 0.09)
+    end
+    wantYaw = wantYaw + Core.Clamp(aim.rateYaw * (dt * ((1 - kYaw) / kYaw + 1) + (aim.extra or 0)), -3, 3)
+    wantPitch = wantPitch + Core.Clamp(aim.ratePitch * dt * ((1 - k) / k + 1), -3, 3)
+
+    -- The view is turned so that the gun, not the middle of the screen, ends up on the target.
+    wantYaw, wantPitch = wantYaw - (aim.steerYaw or 0), wantPitch - (aim.steerPitch or 0)
     local dyaw = (wantYaw - curYaw + 180) % 360 - 180
     local yaw, pitch = curYaw + dyaw * k, curPitch + (wantPitch - curPitch) * k
 
@@ -541,7 +573,9 @@ local function PickTarget(part, radius)
                             end
                             if locked then score = score * 0.5 end
                             if not bestScore or score < bestScore then
-                                best, bestScore = { key = entry.key, x = x, y = y, z = z, sx = sx, sy = sy }, score
+                                local root = npc:GetWorldPosition()
+                                best, bestScore = { key = entry.key, x = x, y = y, z = z, sx = sx, sy = sy,
+                                                    rx = root.x, ry = root.y, rz = root.z }, score
                             end
                         end
                     end
@@ -580,14 +614,19 @@ local aimbot = Features.Define({
         end
         -- A head bobs with every step and breath. Following it exactly shakes the view, so the point
         -- aimed at glides after it while the lock stays on the same enemy.
-        if aim.lockKey == target.key and aim.px then
-            local a = Core.Clamp((tonumber(dt) or 0.016) * 22, 0.25, 1)
-            aim.px, aim.py, aim.pz = aim.px + (target.x - aim.px) * a, aim.py + (target.y - aim.py) * a, aim.pz + (target.z - aim.pz) * a
+        -- Only the bobbing is smoothed: the head's place relative to where the enemy stands. Where they
+        -- stand is followed as it is, so a running enemy is not trailed by the smoothing.
+        local ox, oy, oz = target.x - target.rx, target.y - target.ry, target.z - target.rz
+        local fresh = not (aim.lockKey == target.key and aim.px)
+        if fresh then
+            aim.ox, aim.oy, aim.oz = ox, oy, oz
         else
-            aim.px, aim.py, aim.pz = target.x, target.y, target.z
+            local a = Core.Clamp((tonumber(dt) or 0.016) * 22, 0.25, 1)
+            aim.ox, aim.oy, aim.oz = aim.ox + (ox - aim.ox) * a, aim.oy + (oy - aim.oy) * a, aim.oz + (oz - aim.oz) * a
         end
+        aim.px, aim.py, aim.pz = target.rx + aim.ox, target.ry + aim.oy, target.rz + aim.oz
         aim.lockKey, aim.screen = target.key, target
-        local okTurn, err = pcall(TurnTo, player, aim.px, aim.py, aim.pz, dt, aiming)
+        local okTurn, err = pcall(TurnTo, player, aim.px, aim.py, aim.pz, dt, aiming, fresh)
         if not okTurn then
             Release(player)
             Core.LogOnce("aimbot turn: " .. tostring(err))
