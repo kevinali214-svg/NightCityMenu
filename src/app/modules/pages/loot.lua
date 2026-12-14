@@ -567,7 +567,14 @@ local function DrawEditor(now)
         -- Room for a real list while choosing; a short one once an item is open below it.
         local colors = Inventory.QUALITY_COLORS or {}
         local shown = 0
-        ImGui.BeginChild("##gear", 0, edit.id and 150 or 380, true)
+        -- While choosing, the list takes the room the window has (seen in game: eleven rows above an
+        -- empty page).
+        local listH = 380
+        if not edit.id then
+            local _, room = ImGui.GetContentRegionAvail()
+            if type(room) == "number" and room == room then listH = Core.Clamp(room - 14, 380, 1400) end
+        end
+        ImGui.BeginChild("##gear", 0, edit.id and 150 or listH, true)
         for i, g in ipairs(edit.mine) do
             if filter == "" or g.search:find(filter, 1, true) then
                 ImGui.PushID(i)
@@ -579,7 +586,7 @@ local function DrawEditor(now)
                 local col = colors[g.quality]
                 if col then ImGui.TextColored(col[1], col[2], col[3], col[4], g.name) else ImGui.Text(g.name) end
                 ImGui.SameLine()
-                local kind = tostring(g.kind):gsub("^%a+_", ""):gsub("(%l)(%u)", "%1 %2")
+                local kind = tostring(g.kind):gsub("^%a+_", ""):gsub("(%l)(%u)", function(a, b) return a .. " " .. b:lower() end)
                 W.Dim("· " .. kind .. (g.quality ~= "" and (" · " .. g.quality) or ""))
                 ImGui.PopID()
                 shown = shown + 1
@@ -608,10 +615,13 @@ local function DrawEditor(now)
         if ImGui.SmallButton("Look again##slots") then Core.Defer("slots", Loot.ReadSlots) end
         return
     end
+    -- The label column is as wide as the longest slot name (seen in game: "Smart Handgun Weapon M.").
+    local labelW = 160
+    for _, slot in ipairs(edit.slots) do labelW = math.max(labelW, W.TextWidth(tostring(slot.label)) + 18) end
+    labelW = math.min(labelW, 420)
     for i, slot in ipairs(edit.slots) do
         ImGui.PushID(i)
         ImGui.AlignTextToFramePadding()
-        local labelW = 250 * (tonumber(Config.data.settings.fontScale) or 1)
         Theme.Text(Theme.current.accent, W.Fit(slot.label, labelW - 12))
         W.Tooltip(slot.label)
         ImGui.SameLine(labelW)
