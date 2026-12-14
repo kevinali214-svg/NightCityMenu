@@ -26,35 +26,39 @@ if (-not $Quiet) { Write-Host "Compile: all files OK" -ForegroundColor Green }
 #    bare    no Codeware, older ImGui without draw lists, no debug library
 #    narrow  tiny window, small screen
 #    chaos   game API calls fail at random (several seeds): nothing may escape, ImGui must stay balanced
+#    release the full run again on a build stamped as a packaged release (no watching for new builds)
 #    stress  20,000-record databases, thousands of frames clicking everything, spawn spam, timing + memory
 $runs = @(
     @{ profile = "full" }, @{ profile = "bare" }, @{ profile = "narrow" },
     @{ profile = "chaos"; seed = 1 }, @{ profile = "chaos"; seed = 2 }, @{ profile = "chaos"; seed = 3 },
     @{ profile = "chaos"; seed = 4 }, @{ profile = "chaos"; seed = 5 },
-    @{ profile = "stress" }
+    @{ profile = "stress" },
+    @{ profile = "full"; release = $true }
 )
 if ($Only) { $runs = $runs | Where-Object { $_.profile -eq $Only } }
 
 $failed = 0
 foreach ($run in $runs) {
-    $name = $run.profile + $(if ($run.seed) { " #" + $run.seed } else { "" })
+    $name = $(if ($run.release) { "release" } else { $run.profile }) + $(if ($run.seed) { " #" + $run.seed } else { "" })
     # One folder per test process: the watcher and a manual run may test at the same time.
     $stage = Join-Path $env:TEMP "ncm-test-stage-$PID"
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force (Join-Path $stage "app") | Out-Null
     Copy-Item (Join-Path $src "loader\init.lua") (Join-Path $stage "init.lua")
     Copy-Item -Recurse (Join-Path $src "app\*") (Join-Path $stage "app")
-    Set-Content -Path (Join-Path $stage "app\build.json") -Value '{"build":1,"time":"test"}' -Encoding ascii
+    $stamp = if ($run.release) { '{"build":"0.0.0","time":"test","release":true}' } else { '{"build":1,"time":"test"}' }
+    Set-Content -Path (Join-Path $stage "app\build.json") -Value $stamp -Encoding ascii
 
     $env:NCM_PROFILE = $run.profile
     $env:NCM_SEED = "$($run.seed)"
+    $env:NCM_RELEASE = $(if ($run.release) { "1" } else { "" })
     Push-Location $stage
     try {
         $output = & $luajit (Join-Path $PSScriptRoot "mockcet.lua") . 2>&1
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
-        Remove-Item Env:NCM_PROFILE, Env:NCM_SEED -ErrorAction SilentlyContinue
+        Remove-Item Env:NCM_PROFILE, Env:NCM_SEED, Env:NCM_RELEASE -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
     }
 

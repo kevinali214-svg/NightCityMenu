@@ -14,6 +14,10 @@ package.path = modDir .. "/?.lua;" .. package.path
 local PROFILE = os.getenv("NCM_PROFILE") or "full"
 local SEED = tonumber(os.getenv("NCM_SEED")) or 1
 local CHAOS, BARE, NARROW, STRESS = PROFILE == "chaos", PROFILE == "bare", PROFILE == "narrow", PROFILE == "stress"
+-- NCM_RELEASE=1: the build is stamped as a packaged release, as the zip is. A release does not watch
+-- for new builds, so the hot-reload scenarios below first check that nothing reloads by itself and
+-- then ask for the reload, which is all a release user can do (CET's "Reload Mods").
+local RELEASE = os.getenv("NCM_RELEASE") == "1"
 math.randomseed(SEED)
 local chaosOn = false          -- switched on once the mod has loaded
 local CHAOS_RATE = 0.12
@@ -1060,6 +1064,9 @@ do
     check(settingsVars["/graphics/advanced"].ScreenSpaceReflectionsQuality.index == 4, "undo restored SSR Ultra")
     check(settingsVars["/graphics/presets"].DLSSFrameGen.value == false, "undo restored frame gen off")
     check(settingsVars["/graphics/presets"].FrameGeneration.index == 0, "undo restored frame generation type Off")
+    -- The page visits before this may have pressed the benchmark button: let that run end and start clean.
+    for i = 1, 25 * 60 do guarded("onUpdate", events.onUpdate, 1 / 60) end
+    M("modules/config").data.values.benchmarks = {}
     G.StartBenchmark()
     for i = 1, 25 * 60 do guarded("onUpdate", events.onUpdate, 1 / 60) end
     local res = M("modules/config").data.values.benchmarks
@@ -1086,6 +1093,21 @@ do
     if f then f:close() end
 end
 
+local function deployed(stamp)
+    if RELEASE then stamp = stamp:gsub("}%s*$", ',"release":true}') end
+    local before = Loader.reloads
+    writeFile("app/build.json", stamp)
+    for i = 1, 8 do frame(0.2) end
+    if RELEASE then
+        check(Loader.reloads == before, "a release build does not reload by itself when files change")
+        Loader.RequestReload("test")
+        for i = 1, 3 do frame(0.2) end
+    end
+end
+if RELEASE then
+    check(Loader.autoReload == false and Loader.build and Loader.build.release == true, "the release stamp switches off watching for new builds")
+end
+
 -- Hot reload: good build ------------------------------------------------------------------------------
 Features = M("modules/features")
 Features.Set("godmode", true); Features.Set("slowmo", true)
@@ -1103,8 +1125,7 @@ if not BARE then
 end
 local reloadsBefore = Loader.reloads
 local oldApp = Loader.app
-writeFile("app/build.json", '{"build":2,"time":"test","notes":"hot reload test"}')
-for i = 1, 8 do frame(0.2) end
+deployed('{"build":2,"time":"test","notes":"hot reload test"}')
 check(Loader.reloads == reloadsBefore + 1, "good build was hot reloaded")
 check(Loader.app ~= oldApp, "app instance was swapped")
 check(#observers == observerCount, "no duplicate CET hooks after reload (" .. #observers .. " vs " .. observerCount .. ")")
@@ -1134,8 +1155,7 @@ local worldSrc = readAll(worldPath)
 local goodApp = Loader.app
 writeFile(worldPath, worldSrc .. "\nthis is not lua (\n")
 EXPECT_ERRORS = true
-writeFile("app/build.json", '{"build":3}')
-for i = 1, 8 do frame(0.2) end
+deployed('{"build":3}')
 EXPECT_ERRORS = false
 check(Loader.app == goodApp, "broken build did not replace the running one")
 check(Loader.error ~= nil, "loader reports the broken build")
@@ -1144,8 +1164,7 @@ visitAll(false)
 
 -- ...and recovers on the next good build
 writeFile(worldPath, worldSrc)
-writeFile("app/build.json", '{"build":4}')
-for i = 1, 8 do frame(0.2) end
+deployed('{"build":4}')
 check(Loader.error == nil, "loader error cleared after fixed build")
 check(Loader.app ~= goodApp, "fixed build was loaded")
 check(#observers == observerCount, "still no duplicate hooks")

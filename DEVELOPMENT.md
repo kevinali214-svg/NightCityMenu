@@ -92,6 +92,7 @@ to load in the game, the loader keeps the previous build running and shows the e
 | narrow | 150 px of content width, 1280x720 screen |
 | chaos (5 seeds) | 12% of all game API calls throw at random: nothing may reach the loader, ImGui must end every frame balanced |
 | stress | 20,000 items, 6,000 characters, 1,500 vehicles; 1,440 frames clicking everything with spawn spam; frame time and memory checked |
+| release | the full run on a build stamped as a packaged release, as the zip is: nothing reloads by itself, a requested reload still works |
 
 API reference for NPC / vehicle calls: the installed Appearance Menu Mod (read for which game
 functions exist and how they are called on this patch; no code copied).
