@@ -182,15 +182,35 @@ end
 -- depend on how the game's own projection function counts.
 local cam = { ok = false }
 
+---Where the camera is. Everything aimed or drawn is worked out from this point, so a guess here
+---(eye height above the feet) puts the aimbot and the overlays a little off; the real position is
+---tried three ways before guessing. `cam.source` says which one answered.
 local function CameraPosition(cs, player)
     local x, y, z
+    local function good() return Num(x) and Num(y) and Num(z) and not (x == 0 and y == 0 and z == 0) end
+    local function take(p)
+        if p == nil then return end
+        local okv, v = pcall(function() return p:ToVector4() end)      -- a world position stores fixed-point numbers
+        if okv and v ~= nil then p = v end
+        x, y, z = p.x, p.y, p.z
+    end
     pcall(function()
         local a, b = cs:GetActiveCameraWorldTransform()
         local t = b or a
-        local p = t.position
-        x, y, z = p.x, p.y, p.z
+        take(t:GetWorldPosition())
     end)
-    if Num(x) and Num(y) and Num(z) and not (x == 0 and y == 0 and z == 0) then return x, y, z end
+    if good() then cam.source = "camera transform" return x, y, z end
+    pcall(function()
+        local a, b = cs:GetActiveCameraWorldTransform()
+        local t = b or a
+        take(t.position)
+    end)
+    if good() then cam.source = "camera transform (field)" return x, y, z end
+    pcall(function()
+        take(Matrix.GetTranslation(player:GetFPPCameraComponent():GetLocalToWorld()))
+    end)
+    if good() then cam.source = "camera component" return x, y, z end
+    cam.source = "guess"
     local p = player:GetWorldPosition()
     return p.x, p.y, p.z + 1.65
 end
@@ -213,6 +233,25 @@ local function ReadCamera(player)
     if not (Num(sw) and Num(sh)) or sh < 1 then return false end
     cam.sw, cam.sh = sw, sh
     cam.scale = sh / 2 / math.tan(math.rad(fov) / 2)      -- the game's field of view is top to bottom
+    -- Aiming down sights zooms the picture, and the field of view reported above does not always
+    -- say so: overlays then sit beside what they mark. So the zoom is measured from the game's own
+    -- projection of two points a known distance ahead, and used when it is believable.
+    cam.zoom = nil
+    pcall(function()
+        local function ndc(px, py, pz)
+            local v = cs:ProjectPoint(Vector4.new(px, py, pz, 1))
+            return v.x, v.y
+        end
+        local ax, ay, az = cam.x + cam.fx * 20, cam.y + cam.fy * 20, cam.z + cam.fz * 20
+        local x0, y0 = ndc(ax, ay, az)
+        local x1, y1 = ndc(ax + cam.ux * 2, ay + cam.uy * 2, az + cam.uz * 2)
+        if not (Num(x0) and Num(y0) and Num(y1)) then return end
+        local measured = math.abs(y1 - y0) * 10 * sh / 2          -- 2 m up at 20 m is a slope of 0.1
+        if measured > cam.scale * 0.7 and measured < cam.scale * 12 and math.abs(x0) < 0.05 and math.abs(y0) < 0.05 then
+            cam.zoom = measured / cam.scale
+            cam.scale = measured
+        end
+    end)
     cam.ok = true
     return true
 end
@@ -254,12 +293,78 @@ local function HasWeapon(player)
     return ok and weapon ~= nil
 end
 
+---Where the gun itself points. The weapon sways and settles while you aim, so its line of fire is
+---not always the middle of the screen: the aimbot and its circle follow the gun, not the screen.
+---Fills aim.offYaw / aim.offPitch (degrees the gun is off the view) and aim.gx / aim.gy (screen point).
+local function ReadGun(player, aiming, dt)
+    aim.gunAt = nil
+    local fx, fy, fz
+    if aiming then
+        -- Measured in game: while aiming the weapon points about half a degree above the middle of
+        -- the view and wanders around it. (The targeting system's crosshair call is not usable from here.)
+        pcall(function()
+            local f = player:GetActiveWeapon():GetWorldForward()
+            fx, fy, fz = f.x, f.y, f.z
+        end)
+    end
+    local offYaw, offPitch
+    if Num(fx) and Num(fy) and Num(fz) and math.abs(fx * fx + fy * fy + fz * fz - 1) < 0.01 then
+        offYaw = (math.deg(math.atan2(-fx, fy)) - math.deg(math.atan2(-cam.fx, cam.fy)) + 180) % 360 - 180
+        offPitch = math.deg(math.asin(Core.Clamp(fz, -1, 1))) - math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
+    end
+    -- More than a few degrees is not sway: the gun is being raised, reloaded or kicked by a shot.
+    -- Those moments are skipped and the last steady reading fades out instead of being chased.
+    if not offYaw or math.abs(offYaw) > 3 or math.abs(offPitch) > 3 then
+        aim.offYaw, aim.offPitch = (aim.offYaw or 0) * 0.9, (aim.offPitch or 0) * 0.9
+        if not aiming then aim.offYaw, aim.offPitch = 0, 0 end
+    else
+        local a = Core.Clamp((tonumber(dt) or 0.016) * 12, 0.1, 1)
+        aim.offYaw = (aim.offYaw or 0) + (offYaw - (aim.offYaw or 0)) * a
+        aim.offPitch = (aim.offPitch or 0) + (offPitch - (aim.offPitch or 0)) * a
+    end
+    -- Measured in game: steering by that reading as it comes made the view swing a degree left and
+    -- right, because the weapon trails behind every turn of the view. The aim is steered by a much
+    -- slower copy that only learns while the view is nearly still; the circle keeps the quick one.
+    local yawNow = math.deg(math.atan2(-cam.fx, cam.fy))
+    local turned = math.abs(((yawNow - (aim.lastYaw or yawNow)) + 180) % 360 - 180)
+    aim.lastYaw = yawNow
+    if not aiming then
+        aim.steerYaw, aim.steerPitch = 0, 0
+    elseif turned < 0.15 then
+        local b = Core.Clamp((tonumber(dt) or 0.016) * 1.5, 0.005, 0.2)
+        aim.steerYaw = (aim.steerYaw or 0) + (aim.offYaw - (aim.steerYaw or 0)) * b
+        aim.steerPitch = (aim.steerPitch or 0) + (aim.offPitch - (aim.steerPitch or 0)) * b
+    end
+    if aim.offYaw == 0 and aim.offPitch == 0 then return false end
+    -- The screen point of the gun's line: the view direction tilted by the offset.
+    local t = math.tan(math.rad(aim.offYaw))
+    local u = math.tan(math.rad(aim.offPitch))
+    aim.gx, aim.gy, aim.gunAt = cam.sw / 2 - t * cam.scale, cam.sh / 2 - u * cam.scale, Core.time
+    return true
+end
+
 ---Gives the camera back: the up/down limits the aimbot narrowed are restored.
 local function Release(player)
-    aim.lockKey, aim.screen = nil, nil
+    aim.lockKey, aim.screen, aim.px = nil, nil, nil
     if not aim.held then return end
     aim.held = false
     if not player then return end
+    -- The camera goes back to straight ahead, and the body is turned to where the view was, so the
+    -- view does not jump back.
+    if aim.camYaw and aim.camYaw ~= 0 then
+        aim.camYaw, aim.pendingBack = 0, nil
+        local viewYaw
+        pcall(function()
+            local f = Game.GetCameraSystem():GetActiveCameraForward()
+            viewYaw = math.deg(math.atan2(-f.x, f.y))
+            aim.handOver(player, viewYaw)
+        end)
+        Core.Defer("aimbot camera straight", function()
+            local p = Core.Player()
+            if not p or aim.held then return end
+            p:GetFPPCameraComponent():SetLocalOrientation(EulerAngles.new(0, 0, 0):ToQuat())
+        end)
+    end
     pcall(function()
         local camera = player:GetFPPCameraComponent()
         camera.pitchMin, camera.pitchMax = aim.pitchMin or -80, aim.pitchMax or 80
@@ -267,6 +372,11 @@ local function Release(player)
 end
 
 ---Asks the game to turn the player's body (and with it the first-person view) to `yaw` degrees.
+---Traced frame by frame in game: a turn request that takes any time at all (even 0.01 s) pulls the
+---view back towards level while it runs. Aiming at anyone lower than you (in a car, down a slope) then
+---sat above them, and the view shook up and down on every sideways correction. Putting the up/down
+---angle into the request does not help (tried three ways). A request with no duration does: in two
+---traces of 58 frames the view never left the angle set.
 local function QueueTurn(player, yaw)
     local quat
     if not pcall(function() quat = EulerAngles.new(0, 0, yaw):ToQuat() end) or quat == nil then
@@ -285,11 +395,15 @@ local function QueueTurn(player, yaw)
     player:QueueEvent(event)
 end
 
+aim.handOver = QueueTurn
+
 local function TurnTo(player, x, y, z, dt, aiming)
     local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
     local flat = math.sqrt(dx * dx + dy * dy)
     if flat < 0.05 then return end
     local wantYaw, wantPitch = math.deg(math.atan2(-dx, dy)), math.deg(math.atan2(dz, flat))
+    -- The view is turned so that the gun, not the middle of the screen, ends up on the target.
+    wantYaw, wantPitch = wantYaw - (aim.steerYaw or 0), wantPitch - (aim.steerPitch or 0)
     local curYaw = math.deg(math.atan2(-cam.fx, cam.fy))
     local curPitch = math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
 
@@ -306,14 +420,41 @@ local function TurnTo(player, x, y, z, dt, aiming)
         aim.pitchMin, aim.pitchMax, aim.held = lo, hi, true
         pcall(function() Game.GetTargetingSystem():BreakAimSnap(player) end)
     end
-    pitch = Core.Clamp(pitch, aim.pitchMin, aim.pitchMax)
-    camera.pitchMin, camera.pitchMax = pitch, pitch       -- the view can only be where we want it
+    -- Up and down: the view can only be at the one angle allowed. Traced in game, the view is exactly
+    -- there one frame later. With the camera turned sideways on the shoulders (below), the angle seen
+    -- is the angle set times the cosine of that turn (set -3.81, seen -3.46 at 24.7 degrees).
+    local turnCos = math.max(math.cos(math.rad(aim.camYaw or 0)), 0.5)
+    pitch = Core.Clamp(pitch / turnCos, aim.pitchMin, aim.pitchMax)
+    camera.pitchMin, camera.pitchMax = pitch, pitch
+    aim.frame = aim.frame + 1
+
+    -- Sideways: the camera itself is turned on the player's shoulders. Asking the game to turn the
+    -- whole body instead (the fallback further down) was traced doing two things on every request:
+    -- it pulls the view back towards level for a frame, which shook the aim and left it above anyone
+    -- lower than you, and it takes over walking while it runs.
+    if not aim.noCamTurn then
+        local okCam = pcall(function()
+            aim.camYaw = Core.Clamp((aim.camYaw or 0) + dyaw * math.min(k, 0.6), -60, 60)
+            -- Far round to one side the picture starts to lean, so the body is turned to catch up in
+            -- one step. That turn lands a frame after it is asked for, so the camera is straightened
+            -- on the next frame: doing both at once flicked the view by the whole angle.
+            if aim.pendingBack then
+                aim.camYaw, aim.pendingBack = aim.camYaw - aim.pendingBack, nil
+            elseif math.abs(aim.camYaw) > 45 then
+                QueueTurn(player, curYaw)
+                aim.pendingBack = aim.camYaw
+            end
+            camera:SetLocalOrientation(EulerAngles.new(0, 0, aim.camYaw):ToQuat())
+        end)
+        if okCam then return end
+        aim.noCamTurn, aim.camYaw, aim.pendingBack = true, 0, nil
+        Core.Log("warn", "Aimbot: the camera could not be turned, turning the body instead")
+    end
 
     -- The game will not let you start aiming on a frame that carries a turn request, so when the
-    -- aimbot also runs from the hip every third frame goes without one.
-    aim.frame = aim.frame + 1
+    -- aimbot also runs from the hip every third frame goes without one. Tiny turns are skipped.
     if not aiming and aim.frame % 3 == 0 then return end
-
+    if math.abs(dyaw) < 0.06 then return end
     if aim.teleportTurn then
         Game.GetTeleportationFacility():Teleport(player, player:GetWorldPosition(), EulerAngles.new(0, 0, yaw))
     elseif pcall(QueueTurn, player, yaw) then
@@ -328,17 +469,44 @@ local function TurnTo(player, x, y, z, dt, aiming)
 end
 
 ---The point to aim at on one NPC, or nil.
-local function AimPoint(npc, part)
+-- Where each enemy's head or chest was last found, as an offset from where they stand. The game does
+-- not answer the body-part lookup on every frame; guessing a standing height on those frames threw
+-- the aim up (and a full metre over anyone sitting in a car), so the last real answer is used instead.
+local aimSeen, aimSeenCount = {}, 0
+
+local function AimPoint(npc, part, key)
     local x, y, z
     pcall(function() x, y, z = SlotPos(npc:GetSlotComponent(), part) end)
-    if x then return x, y, z end
     local p = npc:GetWorldPosition()
-    return p.x, p.y, p.z + (part == "Head" and 1.65 or 1.25)
+    local id = tostring(key) .. part
+    local seen = aimSeen[id]
+    if x then
+        if not seen then
+            if aimSeenCount > 300 then aimSeen, aimSeenCount = {}, 0 end
+            seen = {}
+            aimSeen[id], aimSeenCount = seen, aimSeenCount + 1
+        end
+        seen.dx, seen.dy, seen.dz, seen.at, seen.missed = x - p.x, y - p.y, z - p.z, Core.time, 0
+        return x, y, z
+    end
+    if seen and seen.dz and Core.time - seen.at < 5 then
+        return p.x + seen.dx, p.y + seen.dy, p.z + seen.dz
+    end
+    -- Never found on this enemy: wait a moment for a real answer before guessing at all.
+    if not seen then
+        if aimSeenCount > 300 then aimSeen, aimSeenCount = {}, 0 end
+        seen = { missed = 0 }
+        aimSeen[id], aimSeenCount = seen, aimSeenCount + 1
+    end
+    seen.missed = (seen.missed or 0) + 1
+    if seen.missed < 20 then return nil end
+    return p.x, p.y, p.z + (part == "Head" and 1.5 or 1.2)
 end
 
 local function PickTarget(part, radius)
     local v = Values()
     local cx, cy = cam.sw / 2, cam.sh / 2
+    if aim.gunAt then cx, cy = aim.gx, aim.gy end       -- the circle sits where the gun points
     local best, bestScore
     for _, entry in ipairs(tracked) do
         if entry.hostile and entry.dist <= v.aimRange and (entry.visible or not v.aimVisible) then
@@ -356,7 +524,7 @@ local function PickTarget(part, radius)
                 end)
             end
             if close and Alive(npc) then
-                local ok, x, y, z = pcall(AimPoint, npc, part)
+                local ok, x, y, z = pcall(AimPoint, npc, part, entry.key)
                 if ok and x then
                     local sx, sy = Project(x, y, z)
                     if sx then
@@ -391,7 +559,7 @@ local aimbot = Features.Define({
     desc = "Turns your view onto the nearest enemy inside the circle around your crosshair. On foot only.",
     enable = function() aim.frame, aim.failures = 0, 0; ResetMeter(perf.aim); ResetMeter(perf.track) end,
     disable = function(player) Release(player) end,
-    session = function() aim.held, aim.lockKey, aim.screen = false, nil, nil end,
+    session = function() aim.held, aim.lockKey, aim.screen, aim.camYaw, aim.pendingBack = false, nil, nil, 0, nil end,
     update = function(player, dt)
         Track()
         local v = Values()
@@ -403,10 +571,23 @@ local aimbot = Features.Define({
         local okCam, read = pcall(ReadCamera, player)
         if not (okCam and read) then Release(player) return end
 
+        pcall(ReadGun, player, aiming, dt)
         local okPick, target = pcall(PickTarget, AIM_PARTS[v.aimPart] or "Head", cam.sh * v.aimArea / 100)
-        if not (okPick and target) then Release(player); Sample(perf.aim, clock() - t0) return end
+        if not (okPick and target) then
+            Release(player)
+            Sample(perf.aim, clock() - t0)
+            return
+        end
+        -- A head bobs with every step and breath. Following it exactly shakes the view, so the point
+        -- aimed at glides after it while the lock stays on the same enemy.
+        if aim.lockKey == target.key and aim.px then
+            local a = Core.Clamp((tonumber(dt) or 0.016) * 22, 0.25, 1)
+            aim.px, aim.py, aim.pz = aim.px + (target.x - aim.px) * a, aim.py + (target.y - aim.py) * a, aim.pz + (target.z - aim.pz) * a
+        else
+            aim.px, aim.py, aim.pz = target.x, target.y, target.z
+        end
         aim.lockKey, aim.screen = target.key, target
-        local okTurn, err = pcall(TurnTo, player, target.x, target.y, target.z, dt, aiming)
+        local okTurn, err = pcall(TurnTo, player, aim.px, aim.py, aim.pz, dt, aiming)
         if not okTurn then
             Release(player)
             Core.LogOnce("aimbot turn: " .. tostring(err))
@@ -1536,7 +1717,9 @@ function Visuals.DrawOverlay()
         end
         if circle and not Core.cache.inVehicle and ImGui.ImDrawListAddCircle then
             local locked = aim.screen ~= nil
-            ImGui.ImDrawListAddCircle(dl, cam.sw / 2, cam.sh / 2, cam.sh * v.aimArea / 100,
+            local gx, gy = cam.sw / 2, cam.sh / 2
+            if aim.gunAt and Core.time - aim.gunAt < 0.25 then gx, gy = aim.gx, aim.gy end
+            ImGui.ImDrawListAddCircle(dl, gx, gy, cam.sh * v.aimArea / 100,
                 Theme.U32(locked and RED or WHITE, locked and 0.8 or 0.35), 64)
         end
     end
