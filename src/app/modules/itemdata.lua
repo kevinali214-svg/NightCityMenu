@@ -164,7 +164,9 @@ local LIVE_ROWS = {
     { "Reload",        "Reload",         { "ReloadTime", "ReloadTimeBase" }, function(v) return num(v, 2) .. " s" end },
     { "Range",         "RulerSquare",    { "EffectiveRange", "Range" }, function(v) return num(v, 0) .. " m" end },
     { "Pellets",       "DotsHexagon",    { "ProjectilesPerShot", "ProjectilesPerShotBase" }, function(v) if v <= 1 then return nil end return num(v, 0) end },
-    { "Headshot",      "Target",         { "HeadshotDamageMultiplier" }, function(v) return "x" .. num(v, 2) end },
+    -- The game's own weapon card shows this stat as a bonus ("+85%"), not as a multiplier: read as
+    -- "x0.85" it looked like headshots did less damage.
+    { "Headshot bonus", "Target",        { "HeadshotDamageMultiplier" }, function(v) return (v >= 0 and "+" or "") .. num(v * 100, 0) .. " %" end },
     { "Crit chance",   "Percent",        { "CritChance" }, function(v) return num(v, 1) .. " %" end },
     { "Crit damage",   "Flash",          { "CritDamage" }, function(v) return num(v, 0) .. " %" end },
     { "Armor",         "Shield",         { "Armor" }, function(v) return num(v, 1) end },
