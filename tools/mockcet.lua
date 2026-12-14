@@ -245,6 +245,21 @@ local function fakeRecord(i)
         Quality = function() return obj({ Type = function() return { value = ({ "Common", "Rare", "Legendary" })[(i % 3) + 1] } end }) end,
         Manufacturer = function() return obj({ EnumName = function() return "Quadra" end }) end,
         Type = function() return obj({ EnumName = function() return "Car" end }) end,
+        OnAttach = function()
+            local function pkg(textKey) return obj({
+                Stats = function() return { obj({
+                    Value = function() return 12 end,
+                    StatType = function() return obj({ StatType = function() return { value = "BerserkDuration" } end }) end,
+                    ModifierType = function() return { value = "Additive" } end,
+                }, "modifier") } end,
+                UIData = function() return obj({
+                Stats = function() return { obj({ StatType = function() return { value = "BerserkDuration" } end }, "stat") } end,
+                LocalizedDescription = function() return textKey end,
+                IntValues = function() return { 15 } end,
+                FloatValues = function() return { 0.5 } end,
+            }, "uidata") end }, "package") end
+            return { pkg('<Rich color="x" style="Semi-Bold">Bleed chance +{int_0}%</> for {float_0} s'), pkg("Bleed chance +{int_0}% for {float_0} s"), pkg("Needs {int_3}"), pkg("Lasts {stat_0} sec longer.") }
+        end,
     }, "record")
 end
 
@@ -2256,6 +2271,10 @@ if not CHAOS then
         local rows = D.Rows({ CycleTimeBase = 0.25, CycleTime = 2, MagazineCapacityBase = 30, ProjectilesPerShot = 1, Weight = 0 })
         check(#rows == 2 and rows[1].text == "30 rounds" and rows[2].text == "4 / s", "item data: fixed numbers become readable rows (" .. #rows .. ")")
         check(#D.Rows({}) == 0 and D.Icon("") == nil and D.Icon(nil) == nil, "item data: nothing in, nothing out")
+        local fx = D.Effects(TweakDB:GetRecord("Items.Fake1"))
+        check(#fx == 2 and fx[1] == "Bleed chance +15% for 0.5 s", "item data: a mod's effect text has its numbers filled in, once (" .. tostring(fx[1]) .. ")")
+        check(fx[2] == "Lasts 12 sec longer.", "item data: a stat placeholder takes the value of that stat (" .. tostring(fx[2]) .. ")")
+        check(#D.Effects(obj({}, "bare record")) == 0, "item data: a record without effects gives none")
         CoreA.overlayOpen = wasOpen
         table.remove(cat.items)
         cat.items[1].iconic = nil

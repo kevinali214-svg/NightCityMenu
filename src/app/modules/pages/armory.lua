@@ -505,9 +505,10 @@ local function DrawDetails(def, st)
         if #data.rows > 0 then
             StatTiles(data.rows)
             if not def.vehicles then W.Dim("Base values from the game's data, before level, tier and mods.") end
-        else
+        elseif not (data.effects and #data.effects > 0) then
             W.Dim("The game's data holds no fixed numbers for this one.")
         end
+        for _, line in ipairs(data.effects or {}) do W.Wrapped("- " .. line) end
     end
     W.Dim(tostring(item.sid))
 

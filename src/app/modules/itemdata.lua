@@ -199,6 +199,83 @@ end
 
 function D.Forget() cache, cached = {}, 0 end
 
+---What a mod, quickhack or attachment does, in the game's own words: the text of the effect packages it
+---applies ("Increases Bleed chance by {int_0}%"), with the package's numbers filled in. Lines whose
+---numbers cannot be filled in are left out.
+local skipped = {}
+function D.Effects(record)
+    local out, seen = {}, {}
+    local own
+    local function fill(s, ui, pkg)
+        local ints, floats = {}, {}
+        pcall(function() ints = ui:IntValues() or {} end)
+        pcall(function() floats = ui:FloatValues() or {} end)
+        s = s:gsub("{int_(%d+)}", function(n)
+            local v = type(ints) == "table" and ints[tonumber(n) + 1]
+            return type(v) == "number" and num(v, 0) or nil
+        end)
+        s = s:gsub("{float_(%d+)}", function(n)
+            local v = type(floats) == "table" and floats[tonumber(n) + 1]
+            if type(v) ~= "number" then return nil end
+            local shown = num(v, 2)
+            if shown:find(".", 1, true) then shown = shown:gsub("0+$", ""):gsub("%.$", "") end
+            return shown
+        end)
+        -- "{stat_0}" is the value of the first stat the text names (seen in game: "Increases Berserk
+        -- duration by {stat_0} sec."): the package's own modifiers first, then the item's.
+        if s:find("{stat_", 1, true) then
+            local stats, acc = {}, {}
+            pcall(function() stats = ui:Stats() or {} end)
+            pcall(function()
+                local list = pkg:Stats()
+                for i = 1, math.min(#list, 32) do pcall(addModifier, acc, list[i]) end
+            end)
+            s = s:gsub("{stat_(%d+)}", function(n)
+                local name
+                pcall(function() name = nameOf(stats[tonumber(n) + 1]:StatType()) end)
+                if not name then return nil end
+                local v = acc[name] and acc[name].seen and acc[name].add
+                if type(v) ~= "number" then
+                    own = own or D.RecordStats(record)
+                    v = own[name]
+                end
+                if type(v) ~= "number" then return nil end
+                local shown = num(v, 2)
+                if shown:find(".", 1, true) then shown = shown:gsub("0+$", ""):gsub("%.$", "") end
+                return shown
+            end)
+        end
+        return s
+    end
+    local function add(list)
+        if type(list) ~= "table" then return end
+        for _, pkg in ipairs(list) do
+            pcall(function()
+                local ui = pkg:UIData()
+                if ui == nil then return end
+                local s = resolve(text(ui:LocalizedDescription()))
+                if not s then return end
+                -- The game's text carries markup for its own tooltips: <Rich color="...">+25% damage</>.
+                s = fill(s, ui, pkg):gsub("<[^<>]->", "")
+                if s:find("{", 1, true) then
+                    if not skipped[s] then
+                        skipped[s] = true
+                        Core.Log("info", "Effect text left out (numbers not filled in): " .. s)
+                    end
+                    return
+                end
+                if s == "" or seen[s] or #out >= 6 then return end
+                seen[s] = true
+                out[#out + 1] = s
+            end)
+        end
+    end
+    for _, method in ipairs({ "OnAttach", "OnEquip" }) do
+        pcall(function() add(record[method](record)) end)
+    end
+    return out
+end
+
 ---Everything the detail panel shows about a catalogue item ({ tdbid, sid, name, type, quality }).
 function D.Item(item)
     local key = "item|" .. tostring(item.sid)
@@ -217,6 +294,8 @@ function D.Item(item)
         if record:TagsContains(CName.new("IconicWeapon")) == true then d.iconic = true end
     end)
     d.rows = D.Rows(D.RecordStats(record))
+    d.effects = {}
+    pcall(function() d.effects = D.Effects(record) end)
     d.icon = D.ItemIcon(record, item.tdbid)
     return remember(key, d)
 end
