@@ -36,6 +36,15 @@ if ($loaderChanged) { Copy-Item $loaderSrc $loaderDst -Force }
 robocopy (Join-Path $src "app") (Join-Path $mod "app") /MIR /XF build.json /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "[$stamp] Copy failed (robocopy $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 
+# The script file (redscript). The game only reads it when it starts, so a change needs a restart.
+$redsSrc = Join-Path $src "redscript\NightCityMenu.reds"
+$redsDst = Join-Path $game "r6\scripts\NightCityMenu\NightCityMenu.reds"
+$redsChanged = -not (Test-Path $redsDst) -or ((Get-FileHash $redsSrc).Hash -ne (Get-FileHash $redsDst).Hash)
+if ($redsChanged) {
+    New-Item -ItemType Directory -Force (Split-Path $redsDst -Parent) | Out-Null
+    Copy-Item $redsSrc $redsDst -Force
+}
+
 # Build number + stamp (written last so the loader never sees a half-copied build).
 $counter = Join-Path $root ".buildnumber"
 $build = 1
@@ -50,5 +59,8 @@ $json = $info | ConvertTo-Json -Compress
 Write-Host "[$stamp] Deployed build $build$(if ($commit) { " ($commit)" })" -ForegroundColor Green
 if ($loaderChanged) {
     Write-Host "         Loader changed: if the game is running, press 'Reload All Mods' in CET once." -ForegroundColor Yellow
+}
+if ($redsChanged) {
+    Write-Host "         Script file changed: restart the game for it to take effect." -ForegroundColor Yellow
 }
 exit 0

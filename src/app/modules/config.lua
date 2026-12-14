@@ -66,6 +66,7 @@ local function Defaults()
             aimSmooth = 0,          -- 0 snaps, up to 95
             aimVisible = true,
             aimCircle = true,
+            aimNative = true,       -- turn with the game's own look-at when the script file is installed
             espWho = 1,             -- 1 enemies only, 2 everyone
             espRange = 80,
             espBoxes = true,

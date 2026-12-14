@@ -64,7 +64,12 @@ to load in the game, the loader keeps the previous build running and shows the e
     - `pitchMin = pitchMax` pins the up/down angle exactly, one frame later.
     - While aiming down sights the picture is zoomed but the reported field of view is not; the zoom is measured from
       the game's own projection.
-    - `TargetingSystem:LookAt` cannot be called from Lua (its request is an out-parameter).
+    - `TargetingSystem:LookAt` cannot be called from Lua (its request is an out-parameter), so the mod's script file
+      (`src/redscript/NightCityMenu.reds`, installed to `r6\scripts\NightCityMenu`, read only when the game starts)
+      hands a request built in Lua to it. It turns body, arms and weapon together and leaves walking alone. The request
+      needs `maxDuration` set or it ends at once. Asked for on every frame it holds a still target exactly; a target
+      crossing the view is trailed by about the request's duration, so the point asked for is put ahead by that much.
+      Without the script file the camera turn below is used.
   - The game has no script API for a quest's trigger areas. Quest teleports stop short of the marker instead
     (`Teleport.ToQuest`) and check for walkable ground with the navigation system
     (`GetNearestNavmeshPointBelowOnlyHumanNavmesh`, wrapped by `Entities.GroundAt`).

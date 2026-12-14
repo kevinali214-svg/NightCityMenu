@@ -1581,7 +1581,7 @@ if not CHAOS then
         local function simulate(rate, height, seconds)
             local aimS = VZ.aim
             for _, key in ipairs({ "camYaw", "pendingBack", "wYaw", "wPitch", "cmdPitch", "extra", "steerYaw", "steerPitch",
-                "offYaw", "offPitch", "handAt", "handFrame", "noCamTurn", "noKick", "kick", "setPitch", "setCos" }) do aimS[key] = nil end
+                "offYaw", "offPitch", "handAt", "handFrame", "noCamTurn", "noKick", "kick", "setPitch", "setCos", "native", "nativeOn" }) do aimS[key] = nil end
             aimS.held, aimS.frame = false, 0
             local body, camYaw, tilt, setPitch = 0, 0, 0, 0
             local turns, asked = {}, 0
@@ -1658,6 +1658,50 @@ if not CHAOS then
                 string.format("aimbot rests on a still target without turning the body (off by %.3f / %.3f, %d turns)", st.maxYaw, st.maxPitch, st.asked))
         end
         cfg.values.aimSmooth = smoothWas
+
+        -- With the mod's script file loaded, the game does the turning and the camera is left alone.
+        local looks, stops, touched = 0, 0, 0
+        local realAimRequest = AimRequest
+        AimRequest = { new = function() return {} end }
+        NCMAim = { Request = function(_, req) if req and req.lookAtTarget and req.duration then looks = looks + 1 end end,
+            Stop = function() stops = stops + 1 end }
+        local cameraN = { pitchMin = -80, pitchMax = 80, SetLocalOrientation = function() touched = touched + 1 end }
+        local playerN = { GetFPPCameraComponent = function() return cameraN end,
+            GetWorldForward = function() return { x = 0, y = 1, z = 0 } end,
+            GetWorldPosition = function() return { x = 0, y = 0, z = 0 } end,
+            GetActiveWeapon = function() return nil end, QueueEvent = function() touched = touched + 1 end }
+        local function fresh() for _, key in ipairs({ "native", "nativeOn", "nativePick", "nativeTry", "trial", "lookClock" }) do VZ.aim[key] = nil end; VZ.aim.held = false end
+        fresh()
+        c.x, c.y, c.z, c.fx, c.fy, c.fz = 0, 0, 0, 0, 1, 0
+        local okN, errN = pcall(function() for i = 1, 30 do VZ.aim.turnTo(playerN, 1, 10, -1, 1 / 60, true, i == 1) end end)
+        check(okN and looks >= 2 and touched == 0 and cameraN.pitchMin == -80 and VZ.aim.held == true,
+            "aimbot: with the script file the game does the turning and the camera is left alone (" .. tostring(errN or looks) .. ")")
+        VZ.aim.release(playerN)
+        check(stops == 1 and VZ.aim.held == false, "aimbot: letting go ends the game's look-at (" .. stops .. ")")
+        -- The view never reaches the target here, so every way of asking fails in turn and the
+        -- camera takes over again.
+        fresh()
+        local okF, errF = pcall(function() for i = 1, 400 do VZ.aim.turnTo(playerN, 1, 10, -1, 1 / 60, true, i == 1) end end)
+        check(okF and VZ.aim.native == false and touched > 0, "aimbot: a look-at that does not bring the view round gives way to the camera turn (" .. tostring(errF or touched) .. ")")
+        VZ.aim.release(playerN)
+        -- A view already on the target: the first way of asking is kept.
+        fresh()
+        c.fx, c.fy, c.fz = 1 / math.sqrt(102), 10 / math.sqrt(102), -1 / math.sqrt(102)
+        pcall(function() for i = 1, 70 do VZ.aim.turnTo(playerN, 1, 10, -1, 1 / 60, true, i == 1) end end)
+        check(VZ.aim.nativePick == 1, "aimbot: a look-at that holds the target is kept (" .. tostring(VZ.aim.nativePick) .. ")")
+        VZ.aim.release(playerN)
+        c.fx, c.fy, c.fz = 0, 1, 0
+        cfg.values.aimNative = false
+        fresh()
+        local before = looks
+        pcall(VZ.aim.turnTo, playerN, 1, 10, -1, 1 / 60, true, true)
+        check(looks == before, "aimbot: the look-at can be switched off in the settings")
+        VZ.aim.release(playerN)
+        AimRequest = realAimRequest
+        cfg.values.aimNative = true
+        NCMAim = nil
+        fresh()
+        VZ.aim.camYaw, VZ.aim.pendingBack = nil, nil
     end
     cfg.values.aimMode, cfg.values.espWho, cfg.values.chamsWho = 1, 1, 1
 

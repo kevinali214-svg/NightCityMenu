@@ -6,14 +6,17 @@ It opens together with the CET overlay (the `~` key by default).
 ## Requirements
 - Cyberpunk 2077 (developed and tested on patch 2.51)
 - Cyber Engine Tweaks for your game patch
+- Optional: **redscript**, for the aimbot to turn you the way the game does (gun and body together). Without it the
+  aimbot still works by turning the camera, and the gun can sit a little off the sights.
 - Optional: **Codeware**, for the Spawner page (spawning NPCs and vehicles) and the item pictures in the Armory. Everything else works without it.
 
 ## Install
 Unpack the archive into your Cyberpunk 2077 folder (or install it with a mod manager). The files belong in
-`bin\x64\plugins\cyber_engine_tweaks\mods\NightCityMenu\`.
+`bin\x64\plugins\cyber_engine_tweaks\mods\NightCityMenu\` and `r6\scripts\NightCityMenu\` (one small script file,
+read when the game starts).
 
 To uninstall, switch your toggles off first (Settings -> Disable all features, or the PANIC hotkey), then delete
-that folder.
+both folders.
 
 ## Pages
 - **Home**: status tiles, quick actions, your pinned favourites, what is switched on, and a tile for every page

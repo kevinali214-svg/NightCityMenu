@@ -29,6 +29,9 @@ Copy-Item (Join-Path $src "loader\init.lua") (Join-Path $mod "init.lua")
 robocopy (Join-Path $src "app") (Join-Path $mod "app") /E /XF build.json README.md /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "Copy failed (robocopy $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 Copy-Item (Join-Path $src "app\README.md") (Join-Path $mod "README.md")
+$reds = Join-Path $stage "r6\scripts\NightCityMenu"
+New-Item -ItemType Directory -Force $reds | Out-Null
+Copy-Item (Join-Path $src "redscript\NightCityMenu.reds") (Join-Path $reds "NightCityMenu.reds")
 
 # A release build: the loader does not watch for new builds and the menu hides its developer section.
 $commit = ""
@@ -42,7 +45,7 @@ if ($bad) { Write-Host "Refusing to package: $($bad.FullName -join ', ')" -Foreg
 
 $zip = Join-Path $dist "NightCityMenu-$version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $stage "bin") -DestinationPath $zip
+Compress-Archive -Path (Join-Path $stage "bin"), (Join-Path $stage "r6") -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
 
 $size = [math]::Round((Get-Item $zip).Length / 1KB)

@@ -357,6 +357,11 @@ local function Release(player)
     if not aim.held then return end
     aim.held = false
     if not player then return end
+    if aim.nativeOn then
+        aim.nativeOn = nil
+        pcall(function() NCMAim.Stop(player) end)
+        return
+    end
     -- The camera goes back to straight ahead, and the body is turned to where the view was, so the
     -- view does not jump back.
     if aim.camYaw and aim.camYaw ~= 0 then
@@ -405,6 +410,19 @@ end
 
 aim.handOver = QueueTurn
 
+-- The ways of asking for the game's look-at that are tried, in order (see TurnTo).
+local LOOK_WAYS = {
+    -- Seen in game: without a longest duration the request ends as soon as it is made (four ways of
+    -- asking left the view 1.2 to 1.5 degrees off). With one, asking on every frame holds a still
+    -- target exactly and a strafed one within 0.15 degrees; the gun stays on the sights.
+    { name = "every frame, as input", every = 0, input = true, duration = 0.2, max = 1 },
+    { name = "five times a second, as input", every = 0.2, input = true, duration = 0.2, max = 1 },
+    { name = "every frame, not as input", every = 0, input = false, duration = 0.2, max = 1 },
+    { name = "five times a second, not as input", every = 0.2, input = false, duration = 0.2, max = 1 },
+    { name = "five times a second, as input, eased", every = 0.2, input = true, duration = 0.2, ease = true, max = 0.4 },
+    { name = "twenty times a second, as input, short", every = 0.05, input = true, duration = 0.05, max = 0.5 },
+}
+
 local function TurnTo(player, x, y, z, dt, aiming, fresh)
     local dx, dy, dz = x - cam.x, y - cam.y, z - cam.z
     local flat = math.sqrt(dx * dx + dy * dy)
@@ -414,9 +432,11 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     local curYaw = math.deg(math.atan2(-cam.fx, cam.fy))
     local curPitch = math.deg(math.asin(Core.Clamp(cam.fz, -1, 1)))
 
-    -- The game's own look-at request (TargetingSystem:LookAt) would turn the player the way mouse input
-    -- does, but its request is an out-parameter and cannot be handed over from here (tried in game:
-    -- "Function 'LookAt' requires 1 parameter(s)").
+    -- The game's own look-at request (TargetingSystem:LookAt) turns the player the way mouse input
+    -- does: body, arms and weapon together, walking left alone. Its request is an out-parameter and
+    -- cannot be handed over from Lua (tried in game: "Function 'LookAt' requires 1 parameter(s)"), so
+    -- the mod's script file (r6\scripts\NightCityMenu) does that part. Without the file, or before
+    -- the game has been restarted with it, the camera is turned instead (below).
 
     -- Smoothing 0 snaps; more of it closes only part of the gap on each frame.
     local smooth = Core.Clamp((Values().aimSmooth or 0) / 100, 0, 0.95)
@@ -438,6 +458,79 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
         end
     end
     aim.wYaw, aim.wPitch = rawYaw, rawPitch
+    if aim.native ~= false and Values().aimNative ~= false then
+        -- Seen in game: asked for on every frame with "process as input", the look-at left the view
+        -- about a degree off and never closed in. Which way of asking works is found out in play: each
+        -- way gets a second on a locked target and is kept if the view ends up on it; if none does,
+        -- the camera is turned as before.
+        local pick = aim.nativePick or aim.nativeTry or 1
+        -- Smoothing is how long the game takes over each turn. Measured in game: the view then trails
+        -- a target that keeps moving across it (1.8 degrees behind while strafing at 0.2 s), so the
+        -- point asked for is put ahead by how far the target's direction moves in that time.
+        local lookTime = 0.03 + 0.25 * smooth
+        local leadYaw = Core.Clamp((aim.rateYaw or 0) * lookTime * (aim.lookLead or 1), -6, 6)
+        local leadPitch = Core.Clamp((aim.ratePitch or 0) * lookTime * (aim.lookLead or 1), -4, 4)
+        local dist = math.sqrt(flat * flat + dz * dz)
+        local ly_, lp_ = math.rad(rawYaw + leadYaw), math.rad(rawPitch + leadPitch)
+        local lx, ly, lz = cam.x - math.sin(ly_) * math.cos(lp_) * dist, cam.y + math.cos(ly_) * math.cos(lp_) * dist, cam.z + math.sin(lp_) * dist
+        local way = LOOK_WAYS[pick]
+        aim.lookClock = (fresh and 1e9 or (aim.lookClock or 1e9)) + dt
+        local asked = true
+        if aim.lookClock >= way.every then
+            aim.lookClock = 0
+            asked = pcall(function()
+                local req = AimRequest.new()
+                req.duration = lookTime
+                req.adjustPitch, req.adjustYaw = true, true
+                req.endOnTargetReached, req.endOnCameraInputApplied = false, false
+                req.endOnTimeExceeded, req.endOnAimingStopped = true, false
+                req.precision = 0.01
+                req.easeIn, req.easeOut = way.ease == true, way.ease == true
+                req.checkRange = false
+                req.processAsInput = way.input
+                req.bodyPartsTracking = false
+                if way.max then req.maxDuration = way.max end
+                req.lookAtTarget = Vector4.new(lx, ly, lz, 1)
+                NCMAim.Request(player, req)
+            end)
+        end
+        if asked then
+            aim.native, aim.held, aim.nativeOn = true, true, true
+            aim.frame = aim.frame + 1
+            if not aim.nativePick then
+                local t = aim.trial
+                if not t or t.way ~= pick or fresh then t = { way = pick, n = 0, sum = 0, first = nil }; aim.trial = t end
+                local off = math.sqrt(((rawYaw - curYaw + 180) % 360 - 180) ^ 2 + (rawPitch - curPitch) ^ 2)
+                t.n, t.first = t.n + 1, t.first or off
+                if t.n > 20 then t.sum = t.sum + off end
+                if t.n >= 60 then
+                    local mean = t.sum / (t.n - 20)
+                    Core.Log("info", string.format("Aimbot look-at, way %d (%s): view %.2f deg off at the start, %.2f on average after a third of a second",
+                        pick, way.name, t.first, mean))
+                    aim.trial = nil
+                    if mean < 0.35 then
+                        aim.nativePick = pick
+                        Core.Log("info", "Aimbot: turning with the game's own look-at (" .. way.name .. ")")
+                    elseif LOOK_WAYS[pick + 1] then
+                        aim.nativeTry, aim.lookClock = pick + 1, 1e9
+                        pcall(function() NCMAim.Stop(player) end)
+                    else
+                        aim.native, aim.held, aim.nativeOn = false, false, nil
+                        pcall(function() NCMAim.Stop(player) end)
+                        Core.Log("warn", "Aimbot: the game's own look-at did not bring the view onto the target in any of the ways tried; turning the camera instead")
+                    end
+                end
+            end
+            return
+        end
+        if aim.nativeOn then aim.held, aim.nativeOn = false, nil end
+        aim.native = false
+        Core.Log("info", "Aimbot: the game's own look-at is not available (it needs the mod's script file and a game restart); turning the camera instead")
+    elseif aim.nativeOn then
+        aim.nativeOn = nil
+        pcall(function() NCMAim.Stop(player) end)
+        aim.held = false
+    end
     local kYaw = aim.noCamTurn and k or math.min(k, 0.6)
     -- What is still left over (measured: 0.2 to 0.4 degrees behind at 20 degrees a second; with this
     -- within 0.15 degrees over six strafing passes) is the
@@ -565,7 +658,7 @@ local function TurnTo(player, x, y, z, dt, aiming, fresh)
     end
 end
 
-aim.turnTo = TurnTo      -- for the tests
+aim.turnTo, aim.release = TurnTo, Release      -- for the tests
 
 ---The point to aim at on one NPC, or nil.
 -- Where each enemy's head or chest was last found, as an offset from where they stand. The game does
@@ -1950,6 +2043,10 @@ aimbot.draw = function()
     Slider("Smoothing##aim", "aimSmooth", 0, 95, "%d%%")
     Check("Only enemies in sight##aim", "aimVisible")
     Check("Show the circle##aim", "aimCircle")
+    Check("Turn the way the game does##aim", "aimNative")
+    if aim.native == false and Values().aimNative ~= false then
+        W.Dim("Not active: this needs the mod's script file (r6\\scripts\\NightCityMenu) and a game restart. Until then the camera is turned, and the gun can sit a little off the sights.")
+    end
     W.Help("Only NPCs hostile to you are targeted. Smoothing 0 snaps straight onto the target; higher values glide. Pair it with No spread / recoil on the Combat page.")
     Cost(perf.aim, perf.track)
 end
