@@ -308,6 +308,11 @@ Game = obj({
         GetEntryHash = function(_, entry) return entry and entry.hash or 0 end,
     }, "journal") end,
     GetMappinSystem = function() return obj({
+        GetManuallyTrackedMappinID = function() return world.trackedPin and "pin" or nil end,
+        GetMappin = function(_, id)
+            if id ~= "pin" or not world.trackedPin then return nil end
+            return { GetWorldPosition = function() return world.trackedPin end }
+        end,
         -- Like CET: the result first, then the "out" array.
         GetQuestMappinPositionsByObjective = function(_, hash)
             local list = world.objectivePositions and world.objectivePositions[hash]
@@ -1392,6 +1397,14 @@ if not CHAOS then
     T.ToPin()
     check(state.playerPos and state.playerPos.x == 300 and state.playerPos.y == -200 and state.playerPos.z > 12, "teleported to the map pin, slightly above it")
     check(world.gods.NightCityMenuTravel == 1, "protected right after a pin teleport")
+    -- A waypoint tracked on the map is read from the game itself, whatever the map screen reported.
+    world.trackedPin = { x = 50, y = 60, z = 7 }
+    T.ToPin()
+    check(state.playerPos and state.playerPos.x == 50 and state.playerPos.y == 60, "teleported to the waypoint tracked on the map")
+    check(T.Pin().x == 50, "the tracked waypoint is the pin shown")
+    world.trackedPin = { x = 0, y = 0, z = 0 }
+    check(T.Pin().x == 300, "an empty tracked pin falls back to the last one placed")
+    world.trackedPin = nil
     for i = 1, 60 do frame(0.2) end
     check(world.gods.NightCityMenuTravel == 0, "pin teleport protection ends")
     state.playerPos = { x = 0, y = 0, z = 0 }

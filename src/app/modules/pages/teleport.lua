@@ -67,6 +67,26 @@ local function RememberPin(controller)
     end)
 end
 
+---The pin tracked on the map right now, asked of the game itself, or nil: { x, y, z }.
+---Seen in game: "Track waypoint" on the map did not reach the map observer below, so the menu said
+---"no map pin yet" with a waypoint tracked. The map system knows which pin is tracked by hand.
+local function TrackedPin()
+    local found
+    pcall(function()
+        local mappins = Game.GetMappinSystem()
+        local id = mappins:GetManuallyTrackedMappinID()
+        if id == nil then return end
+        local pin = mappins:GetMappin(id)
+        if pin == nil then return end
+        local pos = pin:GetWorldPosition()
+        local x, y, z = pos.x, pos.y, pos.z
+        if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return end
+        if x ~= x or y ~= y or z ~= z or (x == 0 and y == 0) then return end
+        found = { x = x, y = y, z = z }
+    end)
+    return found
+end
+
 ---Watches the world map: placing or tracking a pin there remembers where it is.
 function Teleport.Init()
     for _, method in ipairs({ "TrackCustomPositionMappin", "TrackMappin" }) do
@@ -85,7 +105,7 @@ local function Protect(player, seconds)
 end
 
 function Teleport.ToPin()
-    local pin = travel.pin
+    local pin = TrackedPin() or travel.pin
     if not pin then
         Core.Notify("No map pin yet: open the map and place or track a pin, then try again.", "warn")
         return false
@@ -193,7 +213,7 @@ end
 Core.OnSessionStart(function() Teleport.beacon = nil end)
 
 ---The last map pin the menu saw, or nil: { x, y, z }.
-function Teleport.Pin() return travel.pin end
+function Teleport.Pin() return TrackedPin() or travel.pin end
 
 -- The tracked quest objective ----------------------------------------------------------------------------------
 -- The journal knows which objective is tracked; the map knows where its markers are. An objective can have
@@ -434,7 +454,10 @@ local function DrawSharing()
 end
 
 local function DrawTravel()
-    W.Section("Travel", travel.pin and string.format("pin at %.0f, %.0f, %.0f", travel.pin.x, travel.pin.y, travel.pin.z) or "no map pin yet")
+    -- Asked of the game twice a second, not on every frame.
+    if Core.time - (travel.shownAt or -1) > 0.5 then travel.shownAt, travel.shown = Core.time, Teleport.Pin() end
+    local shown = travel.shown
+    W.Section("Travel", shown and string.format("pin at %.0f, %.0f, %.0f", shown.x, shown.y, shown.z) or "no map pin yet")
     if W.Primary("Teleport to map pin") then Core.Defer("teleport to pin", Teleport.ToPin) end
     ImGui.SameLine()
     if W.Button("Teleport to quest objective") then Core.Defer("teleport to quest", function() Teleport.ToQuest() end) end
