@@ -264,7 +264,9 @@ end
 ---The item a crafting spec teaches, how many one craft makes, and what the spec hides once learned.
 local function RecipeTarget(rec)
     local result = rec:CraftingResult()
+    if result == nil then return nil end                -- some records teach nothing: skipped, not failed
     local item = result:Item()
+    if item == nil then return nil end
     if IsTrue(function() return item:Deprecated() end) then return nil end
     local id = item:GetID()
     local amount = 1
