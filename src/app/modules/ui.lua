@@ -266,7 +266,9 @@ local function DrawSettings()
     W.KeyValue("Cyber Engine Tweaks", W.hasDrawList and "drawing supported" or "old version: overlays unavailable")
     W.KeyValue("Codeware", (E.Available()) and "found" or "not found: the Spawner page and item pictures need it")
     W.KeyValue("Toggles", tostring(#Features.list))
-    W.Wrapped("New in 2.1: the Armory. Every weapon, piece of clothing, cyberware, mod and vehicle in one layered browser with the game's own "
+    W.Wrapped("New in 2.2: no netrunner trace, vehicle light colours with a rainbow mode, infinite vehicle missiles, and learning every "
+        .. "crafting spec at once (with a way to hide them again).")
+    W.Wrapped("Version 2.1 brought the Armory. Every weapon, piece of clothing, cyberware, mod and vehicle in one layered browser with the game's own "
         .. "pictures and numbers, plus quick give, kits, loot rolls and the item editor. Weapons and clothing were missing from the item lists before.")
     W.Wrapped("Version 2 brought the Home page and the new look, Aim & ESP (aimbot, ESP, radar, compass, overlays), profiles, hold keys and a long "
         .. "list of toggles on every page.")

@@ -173,8 +173,8 @@ function E.Request(kind, record, label, opts, count)
         count = room
     end
     for i = 1, count do
-        -- Slots carry on from what is already waiting, so separate requests do not land on the same spot.
-        table.insert(E.queue, { kind = kind, record = record, label = tostring(label or record), opts = opts, slot = queued + i - 1 })
+        -- Slots carry on from what is already out and waiting, so one-at-a-time spawns do not land on the same spot.
+        table.insert(E.queue, { kind = kind, record = record, label = tostring(label or record), opts = opts, slot = live + queued + i - 1 })
     end
     return true
 end
@@ -213,9 +213,12 @@ local function CreateNow(req)
 
     local id = sys:CreateEntity(spec)
     if id == nil then return false, "the game refused this record" end
+    -- Where it was asked for, kept as plain numbers for the spawn report in the log.
+    local asked
+    pcall(function() asked = { x = spec.position.x, y = spec.position.y, z = spec.position.z } end)
     table.insert(E.list, {
         id = id, key = E.Key(id), kind = req.kind, record = req.record, label = req.label,
-        state = "spawning", born = Core.time, opts = req.opts,
+        state = "spawning", born = Core.time, opts = req.opts, asked = asked,
     })
     return true
 end
@@ -570,10 +573,67 @@ end
 
 -- Lifecycle --------------------------------------------------------------------------------------------
 
+local REPORT_DELAY = 3      -- seconds after appearing for the second spawn report (appearance loaded by then)
+
+local function Fmt(v)
+    if v == nil then return "?" end
+    if type(v) == "number" then return string.format("%.1f", v) end
+    return tostring(v)
+end
+
+local function Ask(fn)
+    local ok, v = pcall(fn)
+    if ok then return v end
+    return nil
+end
+
+local function NameText(n)
+    if n == nil then return nil end
+    local ok, s = pcall(function() return n.value end)
+    if ok and type(s) == "string" then return s ~= "" and s or "(none)" end
+    return tostring(n)
+end
+
+---One log line saying where a spawn really is and what state the game reports for it, so a spawn that
+---"appeared" but cannot be seen in the world can be told apart: wrong place, not attached, streamed out
+---by the spawn system, or no appearance.
+local function SpawnReport(entry, ent, when)
+    local pos = Ask(function()
+        local p = ent:GetWorldPosition()
+        return { x = p.x, y = p.y, z = p.z }
+    end)
+    local player = Core.Player()
+    local me = player and Ask(function()
+        local p = player:GetWorldPosition()
+        return { x = p.x, y = p.y, z = p.z }
+    end)
+    local function Dist(a, b)
+        if not a or not b or type(a.x) ~= "number" or type(b.x) ~= "number" then return nil end
+        return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2)
+    end
+    local sys = System()
+    local spawned = sys and Ask(function() return sys:IsSpawned(entry.id) end)
+    local spawning = sys and Ask(function() return sys:IsSpawning(entry.id) end)
+    local attached = Ask(function() return ent:IsAttached() end)
+    local look = NameText(Ask(function() return ent:GetCurrentAppearanceName() end))
+    local recordLook = NameText(Ask(function() return TweakDB:GetFlat(entry.record .. ".appearanceName") end))
+    local dead
+    if entry.kind == "npc" then dead = Ask(function() return ent:IsDead() end) end
+    Core.Log("info", string.format(
+        "Spawn report (%s): %s [%s] at (%s, %s, %s), %s m from you, %s m from the asked spot (%s, %s, %s); "
+        .. "attached=%s, spawned=%s, spawning=%s, dead=%s, appearance=%s (record default %s)",
+        when, tostring(entry.label), tostring(entry.record),
+        Fmt(pos and pos.x), Fmt(pos and pos.y), Fmt(pos and pos.z), Fmt(Dist(pos, me)), Fmt(Dist(pos, entry.asked)),
+        Fmt(entry.asked and entry.asked.x), Fmt(entry.asked and entry.asked.y), Fmt(entry.asked and entry.asked.z),
+        Fmt(attached), Fmt(spawned), Fmt(spawning), Fmt(dead), Fmt(look), Fmt(recordLook)))
+end
+
 local function OnAppeared(entry, ent)
     entry.state = "live"
     E.stats.spawned = E.stats.spawned + 1
     Core.Log("info", string.format("Spawned: %s (%s)", tostring(entry.label), tostring(entry.kind)))
+    pcall(SpawnReport, entry, ent, "appeared")
+    entry.reportAt = Core.time + REPORT_DELAY
     if entry.kind == "vehicle" then
         Core.TryQuiet("unlock spawned vehicle", E.UnlockVehicle, ent)
         return
@@ -652,7 +712,15 @@ local function CheckTracked()
                 if e.state ~= "dead" then e.state, e.diedAt = "dead", Core.time end
                 if Core.time - e.diedAt > CORPSE_TIME then E.Despawn(e, true) end
             else
-                e.state = ent and "live" or "away"     -- away = streamed out, comes back when you return
+                local state = ent and "live" or "away"     -- away = streamed out, comes back when you return
+                if state ~= e.state and (e.state == "live" or e.state == "away") then
+                    Core.Log("info", string.format("Spawn %s: %s", state == "live" and "back in the world" or "streamed out (away)", tostring(e.label)))
+                end
+                e.state = state
+                if ent and e.reportAt and Core.time >= e.reportAt then
+                    e.reportAt = nil
+                    pcall(SpawnReport, e, ent, string.format("%d s later", REPORT_DELAY))
+                end
             end
         end
     end

@@ -1,4 +1,4 @@
-# Night City Menu 2.1
+# Night City Menu 2.2
 
 A trainer / mod menu for Cyberpunk 2077 built on Cyber Engine Tweaks. Single-player only.
 It opens together with the CET overlay (the `~` key by default).
@@ -22,7 +22,7 @@ both folders.
 - **Home**: status tiles, quick actions, your pinned favourites, what is switched on, and a tile for every page
 - **Player**: invulnerability, auto heal, last stand (slow motion at low health), status immunity, fast health regeneration, custom field of view, zoom, infinite stamina / oxygen / RAM / charges, super jump, double jump, charged jump,
   air dash, run speed, noclip, bonus health / armor / RAM, no cooldowns, invisibility, never wanted, wanted level,
-  self buffs, quick save
+  self buffs, no netrunner trace, quick save
 - **Combat**: infinite ammo, no recoil, fire rate, extra projectiles, bigger magazine, fast reload, bullet effects,
   always critical, headshot damage, one-hit kills, damage multiplier, kill and freeze auras, aim powers, weapon builds
 - **Aim & ESP**: aimbot (head or chest, circle size, range, smoothing), ESP overlay (boxes, skeletons, names,
@@ -30,14 +30,14 @@ both folders.
   dropped items, vehicles), target info, threat counter, compass (tracked quest, map pin, saved locations), location markers, hit marker, damage numbers,
   combat statistics, kill feed, vitals bars with a low-health warning; every overlay can be moved
 - **Progression**: level, street cred, attribute / perk / relic points, skills, eddies, XP multiplier, shop discount, free crafting and upgrades,
-  quest facts
+  learn every crafting spec (and hide them again), quest facts
 - **Armory**: everything that can be given or spawned, in one place. Tabs for weapons, gear (clothing and cyberware), items & mods
   and vehicles: pick a class, filter by rarity, iconic or favourites, search, then see the game's own picture of the entry, its
   description and numbers, and give, equip, drop or spawn it. Quick give (crafting components, recently given, kits, give by
   TweakDB ID), Loot roll (random gear by kind, rarity and tier, dropped or given) and the Editor (live numbers of an item you
   own; change its tier, mods and attachments; duplicate or remove it)
-- **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, drive or blow up any
-  vehicle, garage
+- **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, infinite vehicle missiles,
+  light colour (fixed or rainbow), drive or blow up any vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions
 - **Teleport**: map pin, tracked quest objective, where you look, a temporary beacon, saved locations (sortable, shareable as text, next / previous hotkeys), back-history, blink, coordinates
 - **Scenes** (adult content): play the game's own two-person intimate scenes on two NPCs you pick. Needs
@@ -57,6 +57,8 @@ Zoom, noclip, slow motion, stop time and the aimbot can also be bound as keys to
 - Right-click a toggle's name to pin it to Favourites on the Home page.
 - Quick save before using Quest facts, Chaos, or anything else you might want to undo.
 - Spawned NPCs and vehicles are not stored in your save.
+- New in 2.2 and not yet tried in game: no netrunner trace, infinite vehicle missiles, vehicle light colour and
+  learn every crafting spec. Quick save before using them.
 - Errors never crash the game: they show as red toasts and in Settings -> Diagnostics.
 
 ## Files
