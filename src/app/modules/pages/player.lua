@@ -591,6 +591,28 @@ function Player.IsRevealEvent(evt)
     return ok and reveal == true
 end
 
+-- Every stop is counted, and written to the log at most once every few seconds with the running count,
+-- so a bug report shows whether the hooks ever fired without a quickhack fight flooding the log.
+local traceLog = { checks = 0, events = 0, lastCheck = -math.huge, lastEvent = -math.huge }
+Player.traceLog = traceLog
+
+local function NoteTraceStop(kind)
+    local now = Core.time or 0
+    if kind == "event" then
+        traceLog.events = traceLog.events + 1
+        if now - traceLog.lastEvent >= 2 then
+            traceLog.lastEvent = now
+            Core.Log("info", string.format("No netrunner trace: blocked a netrunner trace on you (%d so far)", traceLog.events))
+        end
+    else
+        traceLog.checks = traceLog.checks + 1
+        if now - traceLog.lastCheck >= 5 then
+            traceLog.lastCheck = now
+            Core.Log("info", string.format("No netrunner trace: told the game not to start a trace after a quickhack (%d so far)", traceLog.checks))
+        end
+    end
+end
+
 Features.Define({
     id = "notrace", page = "player", group = "Stealth & senses",
     name = "No netrunner trace",
@@ -598,10 +620,14 @@ Features.Define({
     init = function()
         Override("NPCPuppet", "RevealPlayerPositionIfNeeded;ScriptedPuppetEntityIDBool", function(...)
             if not TraceBlocked() then return PassThrough(...) end
+            pcall(NoteTraceStop, "check")
             return false
         end)
         Override("PlayerPuppet", "OnHackTargetEvent", function(this, evt, wrapped)
-            if TraceBlocked() and Player.IsRevealEvent(evt) then return false end
+            if TraceBlocked() and Player.IsRevealEvent(evt) then
+                pcall(NoteTraceStop, "event")
+                return false
+            end
             if type(wrapped) == "function" then return wrapped(evt) end
         end)
     end,

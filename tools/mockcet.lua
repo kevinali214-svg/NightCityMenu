@@ -1488,6 +1488,17 @@ if not CHAOS then
             F.Set("notrace", true, true)
             check(reveal(magic("npc"), magic("playerId"), false, original) == false and calls == 3, "trace on: a quickhack starts no trace")
             check(onHack(player, traceEvt, original) == false and calls == 3, "trace on: a trace event is dropped")
+            do
+                local seenEvent, seenCheck = false, false
+                for _, l in ipairs(Core.log) do
+                    if l.text:find("blocked a netrunner trace on you (1 so far)", 1, true) then seenEvent = true end
+                    if l.text:find("not to start a trace after a quickhack (1 so far)", 1, true) then seenCheck = true end
+                end
+                check(seenEvent and seenCheck, "trace on: each kind of stop is written to the log with its count")
+                local before = #Core.log
+                onHack(player, traceEvt, original)
+                check(#Core.log == before, "trace on: a second trace right after does not add another log line")
+            end
             check(onHack(player, otherEvt, original) == true and calls == 4, "trace on: other hack events still reach the player")
             check(onHack(player, magic("odd event"), original) == true and calls == 5, "trace on: an event that cannot be read is passed on")
             F.Set("notrace", false, true)
