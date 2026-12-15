@@ -122,7 +122,6 @@ function Gui.Protect(fn, ...)
     return ok, result, closed
 end
 
-function Gui.Depth() return #stack end
 function Gui.UnwoundTotal() return unwound end
 
 return Gui

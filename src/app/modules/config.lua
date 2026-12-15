@@ -34,7 +34,6 @@ local function Defaults()
             blinkDistance = 10,
             questStandoff = 25,
             wantedStars = 1,
-            giveAmount = 1,
             moneyAmount = 100000,
             weather = 1,
             spawnLimitNpc = 12,     -- most spawned NPCs alive at once (hard cap in entities.lua)
@@ -139,6 +138,11 @@ local function Defaults()
             armoryTab = 1,          -- Armory: 1 weapons, 2 gear, 3 items & mods, 4 vehicles, 5 quick give, 6 loot roll, 7 editor
             armoryTier = 1,         -- tier given to weapons and clothing (index into the loot tier list)
             armoryQty = 1,
+            vehLightR = 0.1,        -- vehicle light colour, 0..1 per channel
+            vehLightG = 0.9,
+            vehLightB = 1.0,
+            vehLightRainbow = false,-- vehicle lights cycle through every colour
+            vehLightCycle = 6,      -- seconds for one trip round the rainbow
         },
         locations = {},             -- { name, x, y, z, yaw }
         favourites = {},            -- [tweakDbIdString] = true
@@ -181,6 +185,7 @@ local RANGES = {
         posVitalsX = { 0, 100 }, posVitalsY = { 0, 100 }, posFeedX = { 0, 100 }, posFeedY = { 0, 100 },
         posSpeedoX = { 0, 100 }, posSpeedoY = { 0, 100 }, posStatsX = { 0, 100 }, posStatsY = { 0, 100 },
         markerRange = { 50, 5000 }, espWhen = { 1, 3 }, vitalsWarnAt = { 5, 90 }, speedoUnit = { 1, 2 }, breakMinutes = { 10, 240 }, espBoxStyle = { 1, 2 }, weatherMinutes = { 1, 60 }, aimPriority = { 1, 3 }, lastStandAt = { 5, 90 }, lastStandScale = { 0.05, 0.95 },
+        vehLightR = { 0, 1 }, vehLightG = { 0, 1 }, vehLightB = { 0, 1 }, vehLightCycle = { 1, 30 },
         fovValue = { 30, 130 }, zoomFov = { 5, 60 }, aimTimeScale = { 0.05, 0.95 }, threatRange = { 10, 150 },
     },
 }
@@ -259,19 +264,6 @@ function Config.Load()
         end
     end
     Config.data = Sanitize(Merge(data or {}, Defaults()), Defaults())
-    -- Schema 2: the card layout arrived with its own themes; move existing installs onto the new default once.
-    if (tonumber(Config.data.schema) or 1) < 2 then
-        Config.data.schema = 2
-        Config.data.settings.theme = 5
-        Config.dirty = true
-    end
-    -- Schema 3: the version 2 look. Existing installs move to its theme and open on the new Home page once.
-    if (tonumber(Config.data.schema) or 1) < 3 then
-        Config.data.schema = 3
-        Config.data.settings.theme = 8
-        Config.data.settings.lastPage = "home"
-        Config.dirty = true
-    end
     return Config.data
 end
 

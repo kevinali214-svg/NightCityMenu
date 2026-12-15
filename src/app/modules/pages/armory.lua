@@ -98,12 +98,7 @@ local favRev = 0
 
 local function Values() return Config.data.values end
 
-local function HasPrefix(itype, prefixes)
-    for _, p in ipairs(prefixes) do
-        if itype:sub(1, #p) == p then return true end
-    end
-    return false
-end
+local HasPrefix = Loot.HasPrefix
 
 ---Whether an item type comes one at a time (weapons, clothing, cyberware) rather than in stacks.
 local function IsGear(itype)

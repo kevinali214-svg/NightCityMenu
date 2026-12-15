@@ -88,10 +88,6 @@ function Catalog:Filter(query, key, accept)
     return out
 end
 
-function Catalog:Invalidate()
-    self.cacheKey = nil
-end
-
 ---Called every frame from onUpdate.
 function Catalog.UpdateAll()
     for _, c in ipairs(Catalog.all) do

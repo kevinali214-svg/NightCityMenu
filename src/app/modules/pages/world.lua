@@ -286,7 +286,6 @@ autosaveFeature.draw = function()
 end
 
 local randomWeather = { nextAt = nil }
-World.randomWeather = randomWeather
 
 ---A weather other than the current one.
 function World.PickWeather(current, roll)

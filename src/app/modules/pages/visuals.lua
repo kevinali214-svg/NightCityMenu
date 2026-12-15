@@ -48,7 +48,6 @@ local function ResetMeter(m) m.sum, m.n, m.peak, m.avg, m.max, m.logged = 0, 0, 
 local tracked = {}          -- nearest first: { id, key, hostile, visible, name, health, dist }
 local names = {}            -- [key] = display name, looked up once
 local nameCount = 0
-Visuals.tracked = tracked
 
 local function Wanted()
     local v, range = Values(), 0

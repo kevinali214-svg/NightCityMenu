@@ -118,13 +118,28 @@ local fakeSettings = {
 }
 
 -- Game state the mock exposes ---------------------------------------------------------------------
-local state = { mounted = true, playerPresent = true }
+local state = { mounted = true, playerPresent = true, lightSets = 0, lightResets = 0, lightColor = nil }
 
 local vehicle = obj({
     GetWorldPosition = function() return { x = 1, y = 2, z = 3 } end,
     GetWorldYaw = function() return 45 end,
     GetEntityID = function() return obj({ hash = 7 }, "vehId") end,
-    vehicleComponent = obj({ RepairVehicle = function() end }, "vc"),
+    vehicleComponent = obj({
+        RepairVehicle = function() end,
+        -- The light controller: colour changes are counted, and the last colour kept.
+        vehicleController = obj({
+            SetLightColor = function(_, kind, color, blend)
+                assert(kind ~= nil and type(color) == "table", "SetLightColor args")
+                for _, ch in ipairs({ "Red", "Green", "Blue", "Alpha" }) do
+                    local x = color[ch]
+                    assert(type(x) == "number" and x >= 0 and x <= 255 and x == math.floor(x), "SetLightColor: " .. ch .. " must be a whole 0..255")
+                end
+                state.lightSets = state.lightSets + 1
+                state.lightColor = { color.Red, color.Green, color.Blue }
+            end,
+            ResetLightColor = function(_, kind) assert(kind ~= nil, "ResetLightColor args") state.lightResets = state.lightResets + 1 end,
+        }, "vehController"),
+    }, "vc"),
 }, "vehicle")
 
 local player = obj({
@@ -147,7 +162,8 @@ local player = obj({
 -- Fake world: spawned entities (Codeware's DynamicEntitySystem) and a few NPCs on the street ---------
 local world = { nextId = 1000, ents = {}, street = {}, commands = 0, freezes = 0, unfreezes = 0, kills = 0, created = 0, deleted = 0,
                 gods = {}, teleports = 0, statuses = 0, mounts = 0, attacks = 0, impulses = 0, tags = 0,
-                removed = 0, cars = {}, exploded = 0, engine = 0, brakes = 0, sirens = 0, quicksaves = 0, riot = 0 }
+                removed = 0, cars = {}, exploded = 0, engine = 0, brakes = 0, sirens = 0, quicksaves = 0, riot = 0,
+                refills = {}, recipes = {}, hiddenRecipes = 0, given = 0 }
 EAIAttitude = { AIA_Friendly = "AIA_Friendly", AIA_Neutral = "AIA_Neutral", AIA_Hostile = "AIA_Hostile" }
 
 local function fakeEntity(id, kind, record)
@@ -277,20 +293,58 @@ GetSingleton = function(name)
     } end }
 end
 
+-- The player's craft book: learned recipes by item name.
+local craftBook = obj({
+    KnowsRecipe = function(_, id) assert(type(id) == "table" and id.value ~= nil, "KnowsRecipe id") return world.recipes[id.value] == true end,
+    AddRecipe = function(_, id, hide, amount)
+        if world.noAddRecipe then error("AddRecipe unavailable") end
+        assert(type(id) == "table" and type(id.value) == "string" and type(hide) == "table" and type(amount) == "number", "AddRecipe args")
+        world.recipes[id.value] = true
+    end,
+    HideRecipe = function(_, id, hide) assert(type(id) == "table" and hide == true, "HideRecipe args") world.hiddenRecipes = world.hiddenRecipes + 1 end,
+}, "craftBook")
+local craftingSystem = obj({ GetPlayerCraftBook = function() return craftBook end }, "craftingSystem")
+local N_RECIPES = 60
+local function fakeRecipe(i)
+    local target = { value = "Items.Crafted_" .. i }
+    return obj({
+        GetID = function() return { value = "Items.Recipe_" .. i } end,
+        CraftingResult = function() return obj({
+            Item = function() return obj({ GetID = function() return target end, Deprecated = function() return i % 20 == 0 end }, "craftedItem") end,
+            Amount = function() return 1 end,
+        }, "craftingResult") end,
+        HideOnItemsAdded = function() return {} end,
+    }, "recipeRecord")
+end
+
 Game = obj({
     GetPlayer = function() return state.playerPresent and player or nil end,
-    GetStatPoolsSystem = function() return obj({ GetStatPoolValue = function() return 50 end }, "sps") end,
+    GetStatPoolsSystem = function() return obj({
+        GetStatPoolValue = function() return 50 end,
+        IsStatPoolAdded = function(_, id) return not (world.vehicleHasNoPools and rawget(id, "hash") == 7) end,
+        RequestSettingStatPoolMaxValue = function(_, id, pool, who)
+            assert(id ~= nil and pool ~= nil and who ~= nil, "RequestSettingStatPoolMaxValue args")
+            local key = tostring(pool.value) .. "@" .. tostring(rawget(id, "hash"))
+            world.refills[key] = (world.refills[key] or 0) + 1
+        end,
+    }, "sps") end,
     GetQuestsSystem = function() return obj({
         GetFactStr = function(_, name) assert(type(name) == "string", "GetFactStr name") world.facts = world.facts or {} return world.facts[name] or 0 end,
         SetFactStr = function(_, name, v) assert(type(name) == "string" and type(v) == "number", "SetFactStr args") world.facts = world.facts or {} world.facts[name] = v end,
     }, "quests") end,
-    GetTransactionSystem = function() return obj({ GetItemQuantity = function() return 123456 end }, "ts") end,
+    GetTransactionSystem = function() return obj({
+        GetItemQuantity = function() return 123456 end,
+        GiveItem = function(_, who, id) assert(who ~= nil and id ~= nil, "GiveItem args") world.given = world.given + 1 end,
+    }, "ts") end,
     GetTimeSystem = function() return obj({
         GetGameTime = function() return gameTime end,
         GetGameTimeStamp = function() return 100000.5 end,
     }, "time") end,
     GetScriptableSystemsContainer = function() return obj({
-        Get = function() return obj({ GetHeatStageAsInt = function() return 2 end }, "prevention") end,
+        Get = function(_, name)
+            if name == "CraftingSystem" then return craftingSystem end
+            return obj({ GetHeatStageAsInt = function() return 2 end }, "prevention")
+        end,
     }, "ssc") end,
     GetGodModeSystem = function() return obj({
         GetGodModeCount = function() return 0 end,
@@ -453,7 +507,8 @@ TweakDB = obj({
         elseif kind == "gamedataVehicle_Record" then for i = 1, N_VEHICLES do t[i] = fakeVehicle(i) end
         elseif kind == "gamedataItem_Record" then for i = 1, N_ITEMS do t[i] = fakeRecord(i) end
         elseif kind == "gamedataWeaponItem_Record" then for i = 1, 20 do t[i] = fakeRecord(i * 8) end      -- also listed as items: no doubles
-        elseif kind == "gamedataClothing_Record" then for i = 1, 20 do t[i] = fakeRecord(N_ITEMS + i) end end
+        elseif kind == "gamedataClothing_Record" then for i = 1, 20 do t[i] = fakeRecord(N_ITEMS + i) end
+        elseif kind == "gamedataItemRecipe_Record" then for i = 1, N_RECIPES do t[i] = fakeRecipe(i) end end
         return t
     end,
     GetRecord = function(_, id)
@@ -508,6 +563,8 @@ Vector4 = { new = function(x, y, z, w)
     assert(type(x) == "number" and type(y) == "number" and type(z) == "number", "Vector4.new needs numbers")
     return { x = x, y = y, z = z, w = w or 0 }
 end }
+Color = { new = function() return {} end }
+vehicleELightType = { Default = "Default", Brake = "Brake" }
 if BARE then setfenv, debug = nil, nil end       -- like a sandbox that strips them
 _G = nil                                         -- the game's sandbox has no _G either
 StatusEffectSystem = obj({ ObjectHasStatusEffectWithTag = function() return false end }, "SES")
@@ -641,11 +698,15 @@ ImGui = setmetatable({
     GetColorU32 = function(r, g, b, a) assert(type(a) == "number", "GetColorU32 alpha") return 0 end,
     PlotLines = function(l, values, n) assert(type(values) == "table" and n == #values, "PlotLines values") end,
     CollapsingHeader = function() return true end,
+    ColorEdit3 = function(l, col)
+        assert(type(col) == "table" and #col == 3 and type(col[1]) == "number", "ColorEdit3 colour " .. tostring(l))
+        return { col[1], col[2], col[3] }, clickAll
+    end,
     ProgressBar = function(f) assert(type(f) == "number", "ProgressBar fraction") end,
 }, { __index = function(_, k) return function() return false end end })
 if BARE then
     local missing = { GetWindowDrawList = 1, ImDrawListAddRectFilled = 1, ImDrawListAddRect = 1, ImDrawListAddText = 1, BeginDisabled = 1,
-        EndDisabled = 1, InputTextMultiline = 1, SetNextWindowSizeConstraints = 1, GetTextLineHeight = 1, CalcTextSize = 1, SetScrollHereY = 1 }
+        EndDisabled = 1, InputTextMultiline = 1, ColorEdit3 = 1, SetNextWindowSizeConstraints = 1, GetTextLineHeight = 1, CalcTextSize = 1, SetScrollHereY = 1 }
     for k in pairs(missing) do rawset(ImGui, k, nil) end
     setmetatable(ImGui, { __index = function(_, k) if missing[k] then return nil end return function() return false end end })
 end
@@ -1402,6 +1463,142 @@ if not CHAOS then
     for i = #EXPECTED, nTag + 1, -1 do table.remove(EXPECTED, i) end
     check(not F.byId.tagnpcs.enabled, "the outline option switches itself off when tagging does not work")
     state.noTagging = false
+
+    -- No netrunner trace: both hooks pass straight through while off, and only the trace is stopped while on
+    do
+        local reveal = observer("NPCPuppet", "RevealPlayerPositionIfNeeded;ScriptedPuppetEntityIDBool")
+        local onHack = observer("PlayerPuppet", "OnHackTargetEvent")
+        check(reveal ~= nil and onHack ~= nil, "trace: both game functions are hooked at start")
+        if reveal and onHack then
+            local calls, got = 0, 0
+            local function original(...) calls = calls + 1; got = select("#", ...); return true end
+            local traceEvt = { settings = { isRevealPositionAction = true } }
+            local otherEvt = { settings = { isRevealPositionAction = false } }
+            check(reveal(magic("npc"), magic("playerId"), false, original) == true and calls == 1 and got == 3,
+                "trace off: the reveal check runs the game's own code with all its arguments")
+            check(reveal(magic("npc"), magic("playerId"), original) == true and calls == 2 and got == 2,
+                "trace off: the reveal check also passes through without the optional argument")
+            check(onHack(player, traceEvt, original) == true and calls == 3, "trace off: a trace event reaches the player")
+            F.Set("notrace", true, true)
+            check(reveal(magic("npc"), magic("playerId"), false, original) == false and calls == 3, "trace on: a quickhack starts no trace")
+            check(onHack(player, traceEvt, original) == false and calls == 3, "trace on: a trace event is dropped")
+            check(onHack(player, otherEvt, original) == true and calls == 4, "trace on: other hack events still reach the player")
+            check(onHack(player, magic("odd event"), original) == true and calls == 5, "trace on: an event that cannot be read is passed on")
+            F.Set("notrace", false, true)
+            check(reveal(magic("npc"), magic("playerId"), true, original) == true and calls == 6, "trace switched off: the game's code runs again")
+            check(onHack(player, traceEvt, original) == true and calls == 7, "trace switched off: trace events reach the player again")
+        end
+    end
+
+    -- Vehicles: missile refill and light colour
+    do
+        local V = M("modules/pages/vehicles")
+        local mountedBefore = state.mounted
+        local MISSILES = "gamedataStatPoolType.VehicleMissileLauncherCharges"
+        local function refills(hash) return world.refills[MISSILES .. "@" .. hash] or 0 end
+        state.mounted = true
+        for i = 1, 3 do frame(0.05) end
+        world.refills = {}
+        F.Set("vehmissiles", true, true)
+        for i = 1, 4 do frame(0.3) end
+        check(refills(1) >= 3 and refills(7) >= 3, "missiles: charges refilled while driving (player " .. refills(1) .. ", vehicle " .. refills(7) .. ")")
+        world.vehicleHasNoPools, world.refills = true, {}
+        for i = 1, 4 do frame(0.3) end
+        check(refills(7) == 0 and refills(1) >= 3, "missiles: a holder without the pool is left alone")
+        world.vehicleHasNoPools = nil
+        state.mounted, world.refills = false, {}
+        for i = 1, 4 do frame(0.3) end
+        check(refills(1) == 0 and refills(7) == 0, "missiles: nothing is refilled on foot")
+        F.Set("vehmissiles", false, true)
+        state.mounted, world.refills = true, {}
+        for i = 1, 4 do frame(0.3) end
+        check(refills(1) == 0 and refills(7) == 0, "missiles: nothing is refilled once switched off")
+
+        local r1, g1, b1 = V.Hue(0); local r2, g2, b2 = V.Hue(0.5); local r3, g3, b3 = V.Hue(0.25)
+        check(r1 == 255 and g1 == 0 and b1 == 0 and r2 == 0 and g2 == 255 and b2 == 255 and r3 == 128 and g3 == 255 and b3 == 0,
+            "lights: the rainbow goes red, yellow-green, cyan")
+        state.lightSets, state.lightResets = 0, 0
+        cfg.values.vehLightRainbow = false
+        cfg.values.vehLightR, cfg.values.vehLightG, cfg.values.vehLightB = 1, 0, 0.5
+        F.Set("vehlights", true, true)
+        frame(0.06)
+        check(state.lightSets == 1 and state.lightColor and state.lightColor[1] == 255 and state.lightColor[2] == 0 and state.lightColor[3] == 128,
+            "lights: the chosen colour is put on the vehicle")
+        for i = 1, 5 do frame(0.06) end
+        check(state.lightSets == 1, "lights: a fixed colour is not sent again on every update (" .. state.lightSets .. ")")
+        for i = 1, 15 do frame(0.06) end
+        check(state.lightSets == 2, "lights: a fixed colour is put on again after a second (" .. state.lightSets .. ")")
+        cfg.values.vehLightG = 1
+        frame(0.06)
+        check(state.lightSets == 3 and state.lightColor[2] == 255, "lights: a new colour shows on the next update")
+        cfg.values.vehLightRainbow, cfg.values.vehLightCycle = true, 6
+        local seen, n = {}, 0
+        local before = state.lightSets
+        for i = 1, 10 do
+            frame(0.06)
+            local k = table.concat(state.lightColor, ",")
+            if not seen[k] then seen[k] = true; n = n + 1 end
+        end
+        check(state.lightSets == before + 10 and n == 10, "lights: the rainbow changes colour on every update (" .. n .. " colours)")
+        -- Left behind: switching off still puts the normal colour back
+        state.mounted = false
+        frame(0.06)
+        world.street[7] = { handle = vehicle }
+        F.Set("vehlights", false, true)
+        world.street[7] = nil
+        check(state.lightResets == 1, "lights: switching off resets a vehicle the player has left (" .. state.lightResets .. ")")
+        check(next(V.lights.touched) == nil, "lights: the vehicles are forgotten once reset")
+        state.mounted = true
+        F.Set("vehlights", true, true)
+        frame(0.06)
+        F.Set("vehlights", false, true)
+        check(state.lightResets == 2, "lights: switching off resets the vehicle the player is in")
+        local sets = state.lightSets
+        for i = 1, 5 do frame(0.06) end
+        check(state.lightSets == sets, "lights: nothing is recoloured once switched off")
+        F.Set("vehlights", true, true); frame(0.06)
+        F.DisableAll()
+        check(state.lightResets == 3, "lights: Disable all resets them too")
+        F.lastPanic = nil
+        cfg.values.vehLightRainbow = false
+        state.mounted = mountedBefore
+    end
+
+    -- Crafting specs: learned a slice per update, already known ones skipped, undo hides them again
+    do
+        local P = M("modules/pages/progression")
+        local CoreM = M("modules/core")
+        local function lastLog() local l = CoreM.log[#CoreM.log]; return l and l.text or "" end
+        local function learnedCount() local n = 0 for _ in pairs(world.recipes) do n = n + 1 end return n end
+        for i = 1, 100 do if not P.craft.job then break end frame(0.02) end
+        world.recipes, world.hiddenRecipes, world.given = { ["Items.Crafted_1"] = true }, 0, 0
+        P.craft.added = {}
+        P.LearnAllRecipes()
+        frame(0.02)
+        check(P.craft.job ~= nil and learnedCount() < 30, "crafting: specs are learned over several updates, not in one (" .. learnedCount() .. " after one)")
+        for i = 1, 10 do frame(0.02) end
+        check(P.craft.job == nil, "crafting: the job finishes")
+        check(learnedCount() == 57 and #P.craft.added == 56, "crafting: every spec but the outdated ones learned (" .. learnedCount() .. ", " .. #P.craft.added .. " new)")
+        check(lastLog():find("Learned 56", 1, true) ~= nil and lastLog():find("1 already known", 1, true) ~= nil, "crafting: the toast gives the count (" .. lastLog() .. ")")
+        P.LearnAllRecipes()
+        for i = 1, 10 do frame(0.02) end
+        check(lastLog():find("Learned 0", 1, true) ~= nil and lastLog():find("57 already known", 1, true) ~= nil, "crafting: a second run skips what is known (" .. lastLog() .. ")")
+        check(#P.craft.added == 56, "crafting: the undo list keeps the first run's specs")
+        P.HideLearnedRecipes(); frame(0.02)
+        check(world.hiddenRecipes == 56 and #P.craft.added == 0, "crafting: Hide them again hides exactly the specs that were added (" .. world.hiddenRecipes .. ")")
+        -- Craft book that refuses: the spec items are given instead
+        world.recipes, world.noAddRecipe = {}, true
+        P.LearnAllRecipes()
+        for i = 1, 10 do frame(0.02) end
+        check(P.craft.job == nil and world.given == N_RECIPES, "crafting: without a usable craft book every spec item is given (" .. world.given .. ")")
+        check(lastLog():find("Gave 60", 1, true) ~= nil, "crafting: the toast says the items were given (" .. lastLog() .. ")")
+        world.noAddRecipe = nil
+        -- A load stops a running job
+        P.LearnAllRecipes(); frame(0.02)
+        check(P.craft.job ~= nil, "crafting: a job is running")
+        CoreM.sessionKey = "another save"; frame(0.02)
+        check(P.craft.job == nil and #P.craft.added == 0, "crafting: loading another save stops the job and forgets the undo list")
+    end
 
     -- Travel
     local T = M("modules/pages/teleport")

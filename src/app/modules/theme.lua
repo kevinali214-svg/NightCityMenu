@@ -113,11 +113,6 @@ function Theme.Names()
     return names
 end
 
----Returns colour with alpha multiplied.
-function Theme.A(c, alpha)
-    return { c[1], c[2], c[3], (c[4] or 1) * alpha }
-end
-
 function Theme.U32(c, alpha)
     return ImGui.GetColorU32(c[1], c[2], c[3], (c[4] or 1) * (alpha or 1))
 end

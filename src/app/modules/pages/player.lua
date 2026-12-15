@@ -309,7 +309,6 @@ ModifierFeature({
 -- looks. Movement input is read from the game's own actions, so it follows your key bindings.
 local FLY_REASON = "NightCityMenuFly"
 local fly = { x = 0, y = 0, up = 0, down = 0, keys = {}, pos = nil }
-Player.fly = fly
 
 local function ResetFlyInput()
     fly.x, fly.y, fly.up, fly.down, fly.keys = 0, 0, 0, 0, {}
@@ -565,6 +564,46 @@ Features.Define({
             Features.Set("tagnpcs", false, true)
             Core.Notify("Outline nearby NPCs switched off: tagging does not work in this game version.", "error")
         end
+    end,
+})
+
+-- No netrunner trace: two hooks, both registered once at start and passing straight through while the toggle is off.
+-- The game asks NPCPuppet.RevealPlayerPositionIfNeeded (a static function) whether a noticed quickhack starts a
+-- trace, and every trace that does start reaches the player as a HackTargetEvent flagged isRevealPositionAction.
+
+---Calls the game's own function with the arguments it was given. CET hands the original as the last argument,
+---so the argument count is read instead of assumed (the third parameter of the reveal check is optional).
+local function PassThrough(...)
+    local n = select("#", ...)
+    local args = { ... }
+    local wrapped = args[n]
+    if type(wrapped) ~= "function" then return nil end
+    return wrapped(unpack(args, 1, n - 1))
+end
+
+local function TraceBlocked()
+    local f = Features.byId.notrace
+    return f ~= nil and f.enabled
+end
+
+function Player.IsRevealEvent(evt)
+    local ok, reveal = pcall(function() return evt.settings.isRevealPositionAction end)
+    return ok and reveal == true
+end
+
+Features.Define({
+    id = "notrace", page = "player", group = "Stealth & senses",
+    name = "No netrunner trace",
+    desc = "Enemy netrunners, NCPD and MaxTac cannot trace your position after a quickhack. Being seen or heard still counts.",
+    init = function()
+        Override("NPCPuppet", "RevealPlayerPositionIfNeeded;ScriptedPuppetEntityIDBool", function(...)
+            if not TraceBlocked() then return PassThrough(...) end
+            return false
+        end)
+        Override("PlayerPuppet", "OnHackTargetEvent", function(this, evt, wrapped)
+            if TraceBlocked() and Player.IsRevealEvent(evt) then return false end
+            if type(wrapped) == "function" then return wrapped(evt) end
+        end)
     end,
 })
 

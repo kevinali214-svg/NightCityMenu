@@ -196,7 +196,6 @@ end
 
 -- Experience ---------------------------------------------------------------------------------------------
 
-local Features = require("modules/features")
 local PlayerPage = require("modules/pages/player")
 
 local xp = PlayerPage.ModifierFeature({
@@ -235,6 +234,182 @@ PlayerPage.ModifierFeature({
     desc = "Crafting and upgrading items uses no components.",
     modifiers = function() return { { "CraftingCostReduction", "Additive", 1 }, { "UpgradingCostReduction", "Additive", 1 } } end,
 })
+
+-- Crafting specs -------------------------------------------------------------------------------------------
+-- Every crafting spec in the game is an ItemRecipe record whose crafting result names the item it teaches.
+-- The player's craft book learns that item through AddRecipe (the way reading a spec does). The work is
+-- done a slice per game update so even the full list never holds up a frame. If the craft book cannot be
+-- reached, the spec items themselves are given instead, through the transaction system.
+
+local SLICE = 25
+local craft = { job = nil, added = {} }
+Progression.craft = craft
+
+-- Another save has another craft book: a running job stops and the undo list is forgotten.
+Core.OnSessionStart(function() craft.job = nil; craft.added = {} end)
+
+local function CraftBook()
+    local book
+    pcall(function() book = Game.GetScriptableSystemsContainer():Get("CraftingSystem"):GetPlayerCraftBook() end)
+    if book then return book end
+    pcall(function() book = CraftingSystem.GetInstance(Game.GetPlayer():GetGame()):GetPlayerCraftBook() end)
+    return book
+end
+
+local function IsTrue(fn)
+    local ok, v = pcall(fn)
+    return ok and v == true
+end
+
+---The item a crafting spec teaches, how many one craft makes, and what the spec hides once learned.
+local function RecipeTarget(rec)
+    local result = rec:CraftingResult()
+    local item = result:Item()
+    if IsTrue(function() return item:Deprecated() end) then return nil end
+    local id = item:GetID()
+    local amount = 1
+    pcall(function()
+        local n = result:Amount()
+        if type(n) == "number" and n >= 1 then amount = math.floor(n) end
+    end)
+    local hide = {}
+    pcall(function()
+        local list = rec:HideOnItemsAdded()
+        if type(list) == "table" then hide = list end
+    end)
+    return id, amount, hide
+end
+
+local function AddRecipe(book, id, amount, hide)
+    if pcall(function() book:AddRecipe(id, hide, amount) end) then return true end
+    if pcall(function() book:AddRecipe(id, {}, amount) end) then return true end
+    return pcall(function() book:AddRecipe(id) end)
+end
+
+local function FinishCraftJob(job)
+    craft.job = nil
+    if job.mode == "give" then
+        Core.Notify(string.format("Gave %d crafting spec%s (the craft book could not be reached directly).",
+            job.given, job.given == 1 and "" or "s"), job.given > 0 and "ok" or "warn")
+    elseif job.learned == 0 and job.failed > 0 then
+        Core.Notify("Learning crafting specs does not work in this game version.", "error")
+    else
+        Core.Notify(string.format("Learned %d new crafting spec%s (%d already known%s).", job.learned,
+            job.learned == 1 and "" or "s", job.known, job.failed > 0 and (", " .. job.failed .. " failed") or ""))
+    end
+end
+
+local function GiveSpec(job, player, rec)
+    if pcall(function() Game.GetTransactionSystem():GiveItem(player, ItemID.FromTDBID(rec:GetID()), 1) end) then
+        job.given = job.given + 1
+    else
+        job.failed = job.failed + 1
+    end
+end
+
+local StepCraftJob
+
+local function StepCraftJobBody(job)
+    if craft.job ~= job then return end                 -- stopped (another save was loaded)
+    local player = Core.Player()
+    if not player then craft.job = nil return end
+    local book = job.mode == "book" and CraftBook() or nil
+    if job.mode == "book" and not book then job.mode = "give" end
+    local stop = math.min(job.index + SLICE - 1, #job.records)
+    for i = job.index, stop do
+        local rec = job.records[i]
+        if job.mode == "give" then
+            GiveSpec(job, player, rec)
+        else
+            local okTarget, id, amount, hide = pcall(RecipeTarget, rec)
+            if not okTarget then
+                job.failed = job.failed + 1
+                Core.LogOnce("crafting spec target: " .. tostring(id))
+            elseif id == nil then
+                job.skipped = job.skipped + 1
+            elseif IsTrue(function() return book:KnowsRecipe(id) end) then
+                job.known = job.known + 1
+            elseif AddRecipe(book, id, amount, hide) then
+                job.learned = job.learned + 1
+                craft.added[#craft.added + 1] = id
+            else
+                job.failed = job.failed + 1
+            end
+            -- Nothing at all worked on the first slice: the craft book is not usable from here.
+            if i == stop and job.index == 1 and job.learned == 0 and job.known == 0 and job.failed > 0 then
+                job.mode = "give"
+                job.failed = 0
+                for j = 1, stop do GiveSpec(job, player, job.records[j]) end
+            end
+        end
+    end
+    job.index = stop + 1
+    if job.index > #job.records then
+        FinishCraftJob(job)
+    else
+        Core.Defer("crafting specs", function() StepCraftJob(job) end)
+    end
+end
+
+-- A failure part-way ends the run, so the button does not stay on "Learning..." until another save is loaded.
+StepCraftJob = function(job)
+    local ok, err = pcall(StepCraftJobBody, job)
+    if not ok then
+        if craft.job == job then craft.job = nil end
+        Core.Log("error", "crafting specs stopped: " .. tostring(err))
+        Core.Notify("Learning crafting specs stopped part-way: " .. tostring(err), "error")
+    end
+end
+
+---Starts learning every crafting spec. Runs on the next game update and then a slice per update.
+function Progression.LearnAllRecipes()
+    Core.Defer("crafting specs", function()
+        if craft.job then Core.Notify("Already learning crafting specs.", "info") return end
+        if not Core.Player() then Core.Notify("Load a save first.", "warn") return end
+        local records = TweakDB:GetRecords("gamedataItemRecipe_Record")
+        if type(records) ~= "table" or #records == 0 then
+            Core.Notify("No crafting specs found in this game version.", "error")
+            return
+        end
+        local job = { records = records, index = 1, mode = CraftBook() and "book" or "give",
+                      learned = 0, known = 0, failed = 0, skipped = 0, given = 0 }
+        craft.job = job
+        StepCraftJob(job)
+    end)
+end
+
+---Hides again what the last runs learned in this session. The game has no way to forget a recipe, so they
+---stay known in the craft book but no longer show in the crafting list.
+function Progression.HideLearnedRecipes()
+    Core.Defer("hide crafting specs", function()
+        if craft.job then Core.Notify("Wait until learning has finished.", "info") return end
+        if #craft.added == 0 then Core.Notify("Nothing to hide.", "info") return end
+        local book = CraftBook()
+        if not book then Core.Notify("The craft book cannot be reached in this game version.", "error") return end
+        local hidden = 0
+        for _, id in ipairs(craft.added) do
+            if pcall(function() book:HideRecipe(id, true) end) then hidden = hidden + 1 end
+        end
+        craft.added = {}
+        Core.Notify(string.format("%d crafting spec%s hidden again.", hidden, hidden == 1 and "" or "s"), hidden > 0 and "info" or "error")
+    end)
+end
+
+local function DrawCrafting(now)
+    W.Section("Crafting specs", "teach your craft book every recipe")
+    local job = craft.job
+    if job then
+        W.Dim(string.format("Learning... %d / %d", math.min(job.index - 1, #job.records), #job.records))
+    else
+        if W.Confirm("learnrecipes", "Learn every crafting spec", now, 220) then Progression.LearnAllRecipes() end
+        if #craft.added > 0 then
+            W.SameLine(8)
+            if W.Confirm("hiderecipes", "Hide them again", now, 150) then Progression.HideLearnedRecipes() end
+        end
+    end
+    W.Help("Quick save first: learned specs are kept in your save. Hide them again works until you load another save; "
+        .. "the specs stay known but leave the crafting list.")
+end
 
 -- Quest facts ----------------------------------------------------------------------------------------------
 -- Facts are the named numbers the game's quests keep their state in.
@@ -307,6 +482,7 @@ function Progression.Draw(now)
     DrawMoney()
     DrawExperience()
     for _, group in ipairs(Rows()) do DrawGroup(player, group) end
+    DrawCrafting(now or Core.time)
     DrawFacts(now or Core.time)
     ImGui.Spacing()
     W.Wrapped("Tip: lowering your level does not refund perks. Points you already spent stay where they are.")

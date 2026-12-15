@@ -60,6 +60,162 @@ Features.Define({
     end,
 })
 
+-- Infinite vehicle missiles: the launcher's charges are a stat pool, refilled the way the player's own
+-- charges are. Which entity holds the pool is not known for sure, so both the player and the vehicle are
+-- looked at, and only one that has the pool is refilled. The mounted machine guns keep a separate counter
+-- in the game's native code that scripts cannot reach, so they are not covered.
+
+local function KeepPoolFull(sps, pool, id, player)
+    local okAdded, added = pcall(function() return sps:IsStatPoolAdded(id, pool) end)
+    if not (okAdded and added == true) then return end      -- only an entity known to have the pool
+    local value = sps:GetStatPoolValue(id, pool, true)
+    if type(value) == "number" and value < 100 then sps:RequestSettingStatPoolMaxValue(id, pool, player) end
+end
+
+Features.Define({
+    id = "vehmissiles", page = "vehicles", group = "Driving",
+    name = "Infinite vehicle missiles",
+    desc = "The missile launcher of an armed vehicle you drive never runs out. Mounted machine guns are not covered.",
+    enable = function()
+        if gamedataStatPoolType.VehicleMissileLauncherCharges == nil then error("no vehicle missile charges in this game version") end
+    end,
+    tick = 0.25,
+    update = function(player)
+        local v = Mounted()
+        if not v then return end
+        local sps = Game.GetStatPoolsSystem()
+        local pool = gamedataStatPoolType.VehicleMissileLauncherCharges
+        Core.TryQuiet("vehicle missiles (player)", KeepPoolFull, sps, pool, player:GetEntityID(), player)
+        Core.TryQuiet("vehicle missiles (vehicle)", KeepPoolFull, sps, pool, v:GetEntityID(), player)
+    end,
+})
+
+-- Vehicle light colour -------------------------------------------------------------------------------
+-- Every vehicle whose lights were recoloured is remembered by ID, so switching off puts the game's own
+-- colour back on all of them, also on the ones the player has left.
+
+local lights = { touched = {}, applied = nil, appliedAt = -math.huge }
+Vehicles.lights = lights
+
+local function LightController(v)
+    local comp = v.vehicleComponent
+    local controller = comp and comp.vehicleController
+    if not controller then error("vehicle has no light controller") end
+    return controller
+end
+
+local function SetLightColor(v, r, g, b)
+    local controller = LightController(v)
+    local color = Color.new()
+    color.Red, color.Green, color.Blue, color.Alpha = r, g, b, 255
+    if not pcall(function() controller:SetLightColor(vehicleELightType.Default, color, 0) end) then
+        controller:SetLightColor(vehicleELightType.Default, color)
+    end
+end
+
+local function ResetLightColor(v)
+    local controller = LightController(v)
+    if not pcall(function() controller:ResetLightColor(vehicleELightType.Default, 0) end) then
+        controller:ResetLightColor(vehicleELightType.Default)
+    end
+end
+
+---Hue 0..1 to a fully saturated colour, 0..255 per channel.
+function Vehicles.Hue(h)
+    h = (h % 1) * 6
+    local i = math.floor(h)
+    local f = h - i
+    local q, t = 1 - f, f
+    local r, g, b
+    if i == 0 then r, g, b = 1, t, 0
+    elseif i == 1 then r, g, b = q, 1, 0
+    elseif i == 2 then r, g, b = 0, 1, t
+    elseif i == 3 then r, g, b = 0, q, 1
+    elseif i == 4 then r, g, b = t, 0, 1
+    else r, g, b = 1, 0, q end
+    return math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5)
+end
+
+local function WantedColor()
+    local v = require("modules/config").data.values
+    if v.vehLightRainbow then
+        return Vehicles.Hue(Core.time / math.max(1, v.vehLightCycle))
+    end
+    local function c(x) return math.floor(Core.Clamp(tonumber(x) or 0, 0, 1) * 255 + 0.5) end
+    return c(v.vehLightR), c(v.vehLightG), c(v.vehLightB)
+end
+
+local function ResetAllLights()
+    local E = require("modules/entities")
+    local done = {}
+    -- The vehicle the player sits in is reset directly; the others only if the game still has them loaded.
+    local current = Mounted()
+    if current then
+        local key = E.Key(current:GetEntityID())
+        if lights.touched[key] then
+            Core.TryQuiet("reset vehicle lights", ResetLightColor, current)
+            done[key] = true
+        end
+    end
+    for key, id in pairs(lights.touched) do
+        if not done[key] then
+            local v = E.Resolve(id)
+            if v then Core.TryQuiet("reset vehicle lights", ResetLightColor, v) end
+        end
+    end
+    lights.touched, lights.applied, lights.appliedAt = {}, nil, -math.huge
+end
+
+local vehLights = Features.Define({
+    id = "vehlights", page = "vehicles", group = "Lights",
+    name = "Vehicle light colour",
+    desc = "Recolours the lights of the vehicle you are in, with a fixed colour or a rainbow. Switching off puts the normal colour back.",
+    session = function() lights.touched, lights.applied, lights.appliedAt = {}, nil, -math.huge end,
+    disable = ResetAllLights,
+    tick = 0.05,
+    update = function()
+        local v = Mounted()
+        if not v then return end
+        local E = require("modules/entities")
+        local id = v:GetEntityID()
+        local key = E.Key(id)
+        local r, g, b = WantedColor()
+        local same = lights.applied and lights.applied.key == key and lights.applied.r == r
+            and lights.applied.g == g and lights.applied.b == b
+        -- A fixed colour is put on again now and then, in case the game reset it (headlights switched, damage).
+        if same and Core.time - lights.appliedAt < 1 then return end
+        lights.touched[key] = id
+        SetLightColor(v, r, g, b)
+        lights.applied, lights.appliedAt = { key = key, r = r, g = g, b = b }, Core.time
+    end,
+})
+
+vehLights.draw = function()
+    local Config = require("modules/config")
+    local v = Config.data.values
+    local on, clicked = ImGui.Checkbox("Rainbow##vehlights", v.vehLightRainbow == true)
+    if clicked and type(on) == "boolean" then v.vehLightRainbow = on; Config.Touch() end
+    if v.vehLightRainbow then
+        ImGui.SetNextItemWidth(220)
+        local s, used = ImGui.SliderFloat("Cycle##vehlights", v.vehLightCycle, 1, 30, "%.0f s")
+        if used and type(s) == "number" then v.vehLightCycle = s; Config.Touch() end
+    elseif ImGui.ColorEdit3 then
+        ImGui.SetNextItemWidth(220)
+        local col, used = ImGui.ColorEdit3("Colour##vehlights", { v.vehLightR, v.vehLightG, v.vehLightB })
+        if used and type(col) == "table" and type(col[1]) == "number" and type(col[2]) == "number" and type(col[3]) == "number" then
+            v.vehLightR, v.vehLightG, v.vehLightB = col[1], col[2], col[3]
+            Config.Touch()
+        end
+    else
+        for _, ch in ipairs({ { "Red", "vehLightR" }, { "Green", "vehLightG" }, { "Blue", "vehLightB" } }) do
+            ImGui.SetNextItemWidth(220)
+            local x, used = ImGui.SliderFloat(ch[1] .. "##vehlights", v[ch[2]], 0, 1, "%.2f")
+            if used and type(x) == "number" then v[ch[2]] = x; Config.Touch() end
+        end
+    end
+    W.Help("Applies to the vehicle you are in. Vehicles you leave keep the colour until this is switched off.")
+end
+
 -- Actions --------------------------------------------------------------------------------------------
 
 -- These are reached from buttons, home tiles and hotkeys; all of them act on the next game update.

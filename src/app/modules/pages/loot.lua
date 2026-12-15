@@ -43,6 +43,7 @@ local function HasPrefix(itype, prefixes)
     end
     return false
 end
+Loot.HasPrefix = HasPrefix                                  -- the Armory filters with it too
 
 local pool = { key = nil, items = {} }
 

@@ -83,7 +83,6 @@ end
 
 -- Icons: Cyber Engine Tweaks ships the Material Design icon font and a table of its glyphs.
 local glyphs = type(IconGlyphs) == "table" and IconGlyphs or nil
-W.hasIcons = glyphs ~= nil
 
 ---The glyph for an icon name ("Home", "Pistol", ...), or nil when this CET has no icon font.
 function W.Icon(name)
@@ -410,7 +409,6 @@ local function FitWidth(label, w)
     local text = tostring(label):match("^(.-)##") or tostring(label)
     return math.max(w, W.TextWidth(text) + 18)
 end
-W.FitWidth = FitWidth
 
 local function styledButton(label, base, w, h, textCol)
     w = FitWidth(label, w)
