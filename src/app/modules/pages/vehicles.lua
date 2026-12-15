@@ -98,8 +98,11 @@ local lights = { touched = {}, applied = nil, appliedAt = -math.huge }
 Vehicles.lights = lights
 
 local function LightController(v)
-    local comp = v.vehicleComponent
-    local controller = comp and comp.vehicleController
+    -- The component's controller field reads as nil from Lua; the getters return it.
+    local okComp, comp = pcall(function() return v:GetVehicleComponent() end)
+    if not okComp or not comp then comp = v.vehicleComponent end
+    local okCtl, controller = pcall(function() return comp:GetVehicleController() end)
+    if not okCtl or not controller then controller = comp and comp.vehicleController end
     if not controller then error("vehicle has no light controller") end
     return controller
 end

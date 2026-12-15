@@ -57,8 +57,8 @@ Zoom, noclip, slow motion, stop time and the aimbot can also be bound as keys to
 - Right-click a toggle's name to pin it to Favourites on the Home page.
 - Quick save before using Quest facts, Chaos, or anything else you might want to undo.
 - Spawned NPCs and vehicles are not stored in your save.
-- New in 2.2 and not yet tried in game: no netrunner trace, infinite vehicle missiles, vehicle light colour and
-  learn every crafting spec. Quick save before using them.
+- New in 2.2 and not yet tried in game: no netrunner trace, infinite vehicle missiles and learn every
+  crafting spec. Quick save before using them.
 - Errors never crash the game: they show as red toasts and in Settings -> Diagnostics.
 
 ## Files

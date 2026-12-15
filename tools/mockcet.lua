@@ -120,14 +120,21 @@ local fakeSettings = {
 -- Game state the mock exposes ---------------------------------------------------------------------
 local state = { mounted = true, playerPresent = true, lightSets = 0, lightResets = 0, lightColor = nil }
 
+-- The light controller: colour changes are counted, and the last colour kept. In the game its field on
+-- the component reads as nil from Lua; only GetVehicleController() returns it, so the mock does the same.
+local vehController
+local vehComponent = obj({
+    RepairVehicle = function() end,
+    GetVehicleController = function() return vehController end,
+}, "vc")
 local vehicle = obj({
     GetWorldPosition = function() return { x = 1, y = 2, z = 3 } end,
     GetWorldYaw = function() return 45 end,
     GetEntityID = function() return obj({ hash = 7 }, "vehId") end,
-    vehicleComponent = obj({
-        RepairVehicle = function() end,
-        -- The light controller: colour changes are counted, and the last colour kept.
-        vehicleController = obj({
+    GetVehicleComponent = function() return vehComponent end,
+    vehicleComponent = vehComponent,
+}, "vehicle")
+vehController = obj({
             SetLightColor = function(_, kind, color, blend)
                 assert(kind ~= nil and type(color) == "table", "SetLightColor args")
                 for _, ch in ipairs({ "Red", "Green", "Blue", "Alpha" }) do
@@ -138,9 +145,8 @@ local vehicle = obj({
                 state.lightColor = { color.Red, color.Green, color.Blue }
             end,
             ResetLightColor = function(_, kind) assert(kind ~= nil, "ResetLightColor args") state.lightResets = state.lightResets + 1 end,
-        }, "vehController"),
-    }, "vc"),
-}, "vehicle")
+}, "vehController")
+rawset(vehComponent, "vehicleController", false)   -- the field is unusable, as in the game
 
 local player = obj({
     GetEntityID = function() return obj({ hash = 1 }, "playerId") end,
