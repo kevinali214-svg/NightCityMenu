@@ -4,6 +4,7 @@ A trainer / mod menu for Cyberpunk 2077 built on Cyber Engine Tweaks. Single-pla
 It opens together with the CET overlay (the `~` key by default).
 
 Updates, bug reports and the changelog: https://www.nexusmods.com/cyberpunk2077/mods/41441
+Source code: https://github.com/kevinali214-svg/NightCityMenu
 
 ## Requirements
 - Cyberpunk 2077 (developed and tested on patch 2.51)
