@@ -1,5 +1,8 @@
 # Night City Menu — dev workspace
 
+**Download:** [Night City Mod Menu on Nexus Mods](https://www.nexusmods.com/cyberpunk2077/mods/41441).
+Players should install it from there; this repository is the development workspace.
+
 ```
 src/loader/init.lua   the loader: the only file CET loads. Rarely changes.
 src/app/              the menu itself. Everything here hot-reloads in the running game.
