@@ -29,6 +29,7 @@ Copy-Item (Join-Path $src "loader\init.lua") (Join-Path $mod "init.lua")
 robocopy (Join-Path $src "app") (Join-Path $mod "app") /E /XF build.json README.md /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Host "Copy failed (robocopy $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
 Copy-Item (Join-Path $src "app\README.md") (Join-Path $mod "README.md")
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $mod "LICENSE")   # MIT: the notice travels with every copy
 $reds = Join-Path $stage "r6\scripts\NightCityMenu"
 New-Item -ItemType Directory -Force $reds | Out-Null
 Copy-Item (Join-Path $src "redscript\NightCityMenu.reds") (Join-Path $reds "NightCityMenu.reds")
