@@ -22,7 +22,7 @@ local E = {
 }
 
 local TAG, TAG_KIND, TAG_SQUAD = "NCM", { npc = "NCM_NPC", vehicle = "NCM_VEH" }, "NCM_SQUAD"
-local REASON = "NightCityMenu"
+local REASON = "NightCityMenuNPC"      -- own reason: removing it must not touch "Invulnerable vehicles" (vehicles.lua)
 E.HARD_LIMIT = { npc = 40, vehicle = 15 }
 E.MAX_QUEUE = 40
 local SPAWN_INTERVAL = 0.3      -- seconds between two spawns

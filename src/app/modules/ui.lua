@@ -128,7 +128,8 @@ local function DrawFeature(f, showPage, brief)
     local avail = ImGui.GetContentRegionAvail()
     if avail > sw then ImGui.SetCursorPosX(ImGui.GetCursorPosX() + avail - sw) end
     local v, pressed = W.Switch(f.id, f.enabled)
-    if pressed then Features.Set(f, v) end
+    -- Switched on the next game update, not while the overlay is being drawn (enable/disable hooks touch the world).
+    if pressed then Core.Defer(f.name, function() Features.Set(f, v) end) end
     if not Config.data.settings.compactRows and f.desc and f.desc ~= "" then W.Wrapped(f.desc) end
     if f.draw and f.enabled and not brief then
         ImGui.Indent(14)
@@ -252,7 +253,7 @@ local function DrawSettings()
     W.Wrapped("Every toggle and quick action can be bound in the CET overlay -> Bindings tab, under Night City Menu.")
 
     W.Section("Safety")
-    if W.Danger("Disable all features", 200) then Features.DisableAll() end
+    if W.Danger("Disable all features", 200) then Core.Defer("panic", Features.DisableAll) end
     local restorable = Features.CanRestore()
     if restorable > 0 then
         ImGui.SameLine()
@@ -261,10 +262,12 @@ local function DrawSettings()
     end
     ImGui.SameLine()
     if W.Confirm("resetcfg", "Reset settings", Core.time, 160) then
-        Features.DisableAll()
-        Config.Reset()
-        Theme.Select(Config.data.settings.theme)
-        Core.Notify("Settings reset to defaults. Saved locations, favourites, snippets, builds and profiles were kept.", "warn")
+        Core.Defer("reset settings", function()
+            Features.DisableAll()
+            Config.Reset()
+            Theme.Select(Config.data.settings.theme)
+            Core.Notify("Settings reset to defaults. Saved locations, favourites, snippets, builds and profiles were kept.", "warn")
+        end)
     end
 
     W.Section("About", "Night City Menu " .. tostring(Core.version))
@@ -391,7 +394,7 @@ function UI.DrawHome(now)
             if (i - 1) % cols ~= 0 then W.SameLine(gap) end
             if W.Tile("qa" .. a[1], a[2], a[3], nil, w, h) then a[4]() end
         end
-        if W.Confirm("homepanic", W.Label("Power", "Panic: everything off"), now or Core.time, 220) then Features.DisableAll() end
+        if W.Confirm("homepanic", W.Label("Power", "Panic: everything off"), now or Core.time, 220) then Core.Defer("panic", Features.DisableAll) end
     end
 
     W.Section("Favourites", "right-click a toggle's name on any page to pin it here")
@@ -584,7 +587,7 @@ local function DrawSidebar()
         if W.Button("TP back", bw) then Core.Defer("teleport back", Teleport.Back) end
         W.Tooltip("Teleport back to where you were before the last teleport.")
         ImGui.SameLine()
-        if W.Danger("Panic", bw) then Features.DisableAll() end
+        if W.Danger("Panic", bw) then Core.Defer("panic", Features.DisableAll) end
         W.Tooltip("Turn every feature off.")
         ImGui.Dummy(0, 2)
     end

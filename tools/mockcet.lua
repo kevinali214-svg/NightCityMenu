@@ -763,7 +763,7 @@ end
 guarded("onOverlayOpen", events.onOverlayOpen)
 for i = 1, 10 do frame() end
 
-local pages = { "home", "player", "combat", "visuals", "progression", "armory", "vehicles", "world", "teleport", "spawner", "peds", "console", "graphics", "settings" }
+local pages = { "home", "player", "combat", "visuals", "progression", "armory", "vehicles", "world", "teleport", "spawner", "peds", "scenes", "console", "graphics", "settings" }
 local function visitAll(click)
     for _, p in ipairs(pages) do
         M("modules/config").data.settings.lastPage = p
@@ -928,7 +928,8 @@ do
         run(1)
         check(E.EntryFor({ GetEntityID = function() return victim.id end }) == nil, "entity removed by the game is dropped from the list")
 
-        -- NPC control
+        -- NPC control (the auras would freeze or kill the target on their own: the click-everything pass can leave them on)
+        M("modules/features").Set("freezeaura", false, true); M("modules/features").Set("killaura", false, true)
         check(Peds.LockLookedAt() == true and Peds.target ~= nil, "lock the NPC under the crosshair")
         local street = world.street[901]
         Peds.KillTarget(); run(0.2)
@@ -1303,6 +1304,24 @@ if not CHAOS then
     for i = 1, 35 do frame(0.2) end
     check(world.gods.NightCityMenuFly == 0, "landing protection is removed a few seconds later")
     state.trackTeleports, state.playerPos = false, nil
+
+    -- Invulnerable vehicles and NPC Control each keep their own god mode on the same vehicle
+    do
+        local Ent = M("modules/entities")
+        state.mounted = true
+        world.gods = {}
+        Ent.SetInvulnerable(vehicle, true)
+        F.Set("vehgod", true, true)
+        check(world.gods.NightCityMenuVehicle == 1, "vehgod protects a vehicle NPC Control already protects")
+        F.Set("vehgod", false, true)
+        check(world.gods.NightCityMenuNPC == 1, "switching vehgod off keeps NPC Control's protection")
+        F.Set("vehgod", true, true)
+        Ent.SetInvulnerable(vehicle, false)
+        check(world.gods.NightCityMenuVehicle == 1, "NPC Control's switch-off keeps vehgod's protection")
+        F.Set("vehgod", false, true)
+        check(world.gods.NightCityMenuVehicle == 0 and world.gods.NightCityMenuNPC == 0, "both protections removed")
+        state.mounted = false                          -- the noclip block left it off; restored at the end
+    end
 
     -- Damage hook: one-hit kills and bullet effects
     local hook = observer("StatPoolsManager", "ApplyDamage;gameHitEventBoolarray<SDamageDealt>")

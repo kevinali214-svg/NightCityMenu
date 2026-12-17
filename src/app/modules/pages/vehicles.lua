@@ -9,7 +9,7 @@ local W = require("modules/widgets")
 local E = require("modules/entities")
 
 local Vehicles = {}
-local REASON = "NightCityMenu"
+local REASON = "NightCityMenuVehicle"  -- own reason: removing it must not touch NPC Control's (entities.lua)
 
 ---The vehicle the player sits in, or nil. Toggles pass the player they were given, to skip a second lookup.
 local function Mounted(player)
@@ -35,9 +35,11 @@ local function ProtectCurrent()
     if not vehicle then return end
     local gms = Game.GetGodModeSystem()
     local id = vehicle:GetEntityID()
-    if gms:GetGodModeCount(id, gameGodModeType.Invulnerable) > 0 then return end
+    local key = E.Key(id)
+    -- Only our own entry counts: another one (NPC Control, a quest) can be removed while this is still on.
+    if protected[key] then return end
     gms:AddGodMode(id, gameGodModeType.Invulnerable, REASON)
-    protected[E.Key(id)] = id
+    protected[key] = id
 end
 
 Features.Define({
