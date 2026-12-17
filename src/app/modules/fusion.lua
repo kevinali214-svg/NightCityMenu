@@ -47,6 +47,28 @@ function Fusion.RecipeID(base, perks)
     return Fusion.PREFIX .. Hash(base .. "|" .. table.concat(ids, ","))
 end
 
+---The game's text with written-out line breaks ("\n") turned into real ones (recipes saved by 2.3.0 builds
+---before this was fixed still hold them).
+function Fusion.CleanText(s)
+    if type(s) ~= "string" then return nil end
+    return (s:gsub("\\n", "\n"))
+end
+
+---Packages every weapon of a class or handling type carries, not an iconic's special: stamina and weight
+---handling (EquipmentGLP.*), the weapon class's own effects (Items.Base_*) and the smart-gun targeting.
+local GENERIC = { ["Items.SmartWeaponTargetsPriorityQueues"] = true }
+function Fusion.IsGeneric(id)
+    id = tostring(id or "")
+    return GENERIC[id] == true or id:find("^EquipmentGLP%.") ~= nil or id:find("^Items%.Base_") ~= nil
+end
+
+---A saved tier, or nil: quality 0..4 and plus 0..2.
+local function SavedTier(q, p)
+    q, p = tonumber(q), tonumber(p)
+    if not q or q ~= q then return nil end
+    return Core.Clamp(math.floor(q + 0.5), 0, 4), Core.Clamp(math.floor((p or 0) + 0.5), 0, 2)
+end
+
 local function ValidPerk(p)
     return type(p) == "table" and type(p.id) == "string" and p.id ~= "" and FIELDS[p.field] == true
 end
@@ -64,13 +86,15 @@ function Fusion.Sanitize()
             local perks = {}
             for _, p in ipairs(r.perks) do
                 if ValidPerk(p) and #perks < Fusion.MAX_PERKS then
-                    perks[#perks + 1] = { id = p.id, field = p.field, text = type(p.text) == "string" and p.text or nil,
+                    perks[#perks + 1] = { id = p.id, field = p.field, text = Fusion.CleanText(p.text),
                                           from = type(p.from) == "string" and p.from or nil }
                 end
             end
             if #perks > 0 then
                 seen[r.id] = true
-                kept[#kept + 1] = { id = r.id, base = r.base, name = type(r.name) == "string" and r.name or r.base, perks = perks }
+                local quality, plus = SavedTier(r.quality, r.plus)
+                kept[#kept + 1] = { id = r.id, base = r.base, name = type(r.name) == "string" and r.name or r.base, perks = perks,
+                                    quality = quality, plus = quality and plus or nil }
             end
         end
     end
@@ -261,7 +285,7 @@ function Fusion.ShowDonor(item)
         local own = st.own or {}
         local out = {}
         for _, p in ipairs(all) do
-            if not own[PerkKey(p)] then out[#out + 1] = p end
+            if not own[PerkKey(p)] and not Fusion.IsGeneric(p.id) then out[#out + 1] = p end
         end
         -- Effects the game describes first: they are the ones a player recognises.
         table.sort(out, function(a, b)
@@ -310,13 +334,14 @@ local function TierOfOwned(player, id)
 end
 
 ---Saves a recipe (replacing one with the same record) and builds it. Returns the recipe, or nil and why.
-function Fusion.Save(base, name, perks)
+function Fusion.Save(base, name, perks, quality, plus)
     -- A copy is always made from an original: Sanitize drops a recipe whose base is itself a copy, and
     -- its weapons would then be lost at the next game start.
     if type(base) ~= "string" or base == "" or base:sub(1, #Fusion.PREFIX) == Fusion.PREFIX or #perks == 0 then
         return nil, "The game would not make a copy of this weapon with those perks."
     end
     local recipe = { base = base, name = name or base, perks = {} }
+    recipe.quality, recipe.plus = SavedTier(quality, plus)
     for i = 1, math.min(#perks, Fusion.MAX_PERKS) do
         local p = perks[i]
         recipe.perks[i] = { id = p.id, field = p.field, text = p.text, from = p.from }
@@ -338,11 +363,26 @@ function Fusion.Save(base, name, perks)
     return recipe
 end
 
----Gives one copy of a recipe's weapon. quality/plus: the tier to give it (nil = as the game makes it).
-local function GiveCopy(player, recipe, quality, plus)
+---Gives one copy of a recipe's weapon, at the tier the recipe was forged at (none saved: as the game makes it).
+local function GiveCopy(player, recipe)
     local id = ItemID.FromTDBID(TweakDBID.new(recipe.id))
     Game.GetTransactionSystem():GiveItem(player, id, 1)
-    if quality then pcall(Loot.ApplyTier, player, id, quality, plus or 0) end
+    local quality, plus = recipe.quality, recipe.plus or 0
+    if quality then
+        pcall(Loot.ApplyTier, player, id, quality, plus)
+        -- Set again once the new item has settled, and logged: the first forged copies came out at the
+        -- lowest tier although the tier was set right after the item was given.
+        Core.After(1, "fusion tier", function()
+            local p = Core.Player()
+            if not p then return end
+            local q0, p0 = TierOfOwned(p, id)
+            if q0 ~= quality or p0 ~= plus then pcall(Loot.ApplyTier, p, id, quality, plus) end
+            local q1, p1 = TierOfOwned(p, id)
+            Core.Log(q1 == quality and p1 == plus and "info" or "warn", string.format(
+                "Fusion tier: wanted %d+%d, after a second %s+%s, now %s+%s", quality, plus,
+                tostring(q0), tostring(p0), tostring(q1), tostring(p1)))
+        end)
+    end
     return id
 end
 
@@ -372,13 +412,13 @@ function Fusion.Forge()
         end
         local base = st.recipe and st.recipe.base or st.sid
         local name = st.recipe and st.recipe.name or tostring(edit.name)
-        local recipe, why = Fusion.Save(base, name, perks)
+        local quality, plus = TierOfOwned(player, id)
+        local recipe, why = Fusion.Save(base, name, perks, quality, plus)
         if not recipe then
             Core.Notify(why, "error")
             return
         end
-        local quality, plus = TierOfOwned(player, id)
-        local ok, newId = pcall(GiveCopy, player, recipe, quality, plus)
+        local ok, newId = pcall(GiveCopy, player, recipe)
         if not ok then
             Core.LogOnce("fusion give: " .. tostring(newId))
             Core.Notify("The perks are saved, but the game would not give the new copy. Use Give in the list of forged weapons.", "warn")
@@ -390,6 +430,45 @@ function Fusion.Forge()
         ReadTarget(newId)
     end)
 end
+
+---Puts every forged weapon the player carries back at its recipe's tier. Forged copies have been seen at
+---the lowest tier after a game restart, so this runs a few seconds after each save is loaded.
+function Fusion.RepairTiers(player)
+    local list
+    pcall(function()
+        local a, b = Game.GetTransactionSystem():GetItemList(player)
+        list = type(b) == "table" and b or a
+    end)
+    if type(list) ~= "table" then return 0, 0 end
+    local checked, fixed = 0, 0
+    for i = 1, math.min(#list, 4000) do
+        pcall(function()
+            local id = list[i]:GetID()
+            local sid = IdText(ItemID.GetTDBID(id))
+            if not sid or sid:sub(1, #Fusion.PREFIX) ~= Fusion.PREFIX then return end
+            local recipe = Fusion.Find(sid)
+            if not (recipe and recipe.quality) then return end
+            checked = checked + 1
+            local q, p = TierOfOwned(player, id)
+            if q ~= recipe.quality or p ~= (recipe.plus or 0) then
+                Loot.ApplyTier(player, id, recipe.quality, recipe.plus or 0)
+                fixed = fixed + 1
+            end
+        end)
+    end
+    if fixed > 0 then
+        Core.Log("info", string.format("Fusion tier: %d of %d forged weapon(s) were put back at their tier", fixed, checked))
+    end
+    return checked, fixed
+end
+
+Core.OnSessionStart(function()
+    if #(Config.data.fusions or {}) == 0 then return end
+    Core.After(5, "fusion tiers", function()
+        local player = Core.Player()
+        if player then Fusion.RepairTiers(player) end
+    end)
+end)
 
 ---Gives another copy of a saved recipe.
 function Fusion.GiveAgain(recipe)
@@ -416,7 +495,7 @@ end
 -- Drawing ----------------------------------------------------------------------------------------------
 
 local function PerkLine(p)
-    if p.text then ImGui.TextWrapped(p.text) else W.Dim("Effect: " .. Fusion.Pretty(p.id)) end
+    if p.text then ImGui.TextWrapped(Fusion.CleanText(p.text)) else W.Dim("Effect: " .. Fusion.Pretty(p.id)) end
 end
 
 -- The iconic weapons of the item list, and the ones matching the search: worked out again only when the

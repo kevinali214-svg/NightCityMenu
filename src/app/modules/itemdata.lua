@@ -252,6 +252,8 @@ local function packageText(record, pkg, memo)
     if not s then return nil, false end
     -- The game's text carries markup for its own tooltips: <Rich color="...">+25% damage</>.
     s = (fillText(record, s, ui, pkg, memo):gsub("<[^<>]->", ""))
+    -- Some descriptions carry their line breaks written out ("charge time.\n\n+100% Armor penetration").
+    s = (s:gsub("\\n", "\n"))
     return s, not s:find("{", 1, true)
 end
 

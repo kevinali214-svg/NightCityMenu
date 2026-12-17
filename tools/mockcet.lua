@@ -2517,6 +2517,30 @@ if not CHAOS then
         check(cfg.settings.welcomeDone == true or cfg.settings.welcomeDone == false, "the getting-started card has a remembered state")
     end
 
+    -- Iconic perk fusion: text clean-up, generic packages left out, the forged tier kept in the recipe
+    do
+        local FU = M("modules/fusion")
+        local Cfg = M("modules/config")
+        check(FU.CleanText("charge time.\\n\\n+100% Armor") == "charge time.\n\n+100% Armor", "fusion: written-out line breaks become real ones")
+        check(FU.CleanText(nil) == nil, "fusion: no text stays no text")
+        check(FU.IsGeneric("EquipmentGLP.SlowStaminaRegen") and FU.IsGeneric("Items.Base_Submachinegun_inline0")
+            and FU.IsGeneric("Items.SmartWeaponTargetsPriorityQueues"), "fusion: class and handling packages are generic")
+        check(not FU.IsGeneric("Items.Borg4aHauntedGunWeaponModAbility") and not FU.IsGeneric("Items.TechMod1_Base_inline2"),
+            "fusion: an iconic's own packages are offered")
+        local saved = Cfg.data.fusions
+        Cfg.data.fusions = {
+            { id = FU.PREFIX .. "aa", base = "Items.Preset_A", name = "A", quality = 4, plus = 2,
+              perks = { { id = "Items.X", field = "OnAttach", text = "a\\nb" } } },
+            { id = FU.PREFIX .. "bb", base = "Items.Preset_B", name = "B", quality = "junk",
+              perks = { { id = "Items.Y", field = "OnEquip" } } },
+        }
+        local kept = FU.Sanitize()
+        check(#kept == 2 and kept[1].quality == 4 and kept[1].plus == 2, "fusion: a recipe keeps the tier it was forged at")
+        check(kept[2].quality == nil and kept[2].plus == nil, "fusion: an unreadable tier is dropped")
+        check(kept[1].perks[1].text == "a\nb", "fusion: saved perk text is cleaned on load")
+        Cfg.data.fusions = saved
+    end
+
     -- Profiles: the whole setup is saved, restored (including toggles that were off) and deleted
     do
         local PF = M("modules/profiles")
