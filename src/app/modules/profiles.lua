@@ -211,7 +211,8 @@ function Profiles.Draw(now)
             ImGui.AlignTextToFramePadding()
             ImGui.Text(tostring(p.name))
             ImGui.SameLine()
-            W.Dim(string.format("· %d toggle%s", CountOn(p), CountOn(p) == 1 and "" or "s"))
+            local on = CountOn(p)
+            W.Dim(string.format("· %d toggle%s", on, on == 1 and "" or "s"))
             ImGui.PopID()
         end
     end

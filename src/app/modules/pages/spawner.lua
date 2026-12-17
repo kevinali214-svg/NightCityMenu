@@ -101,7 +101,7 @@ local vehicles = Catalog.New({
                 if tail:sub(1, #prefix) == prefix then unusual = false break end
             end
         end
-        return { sid = sid, name = name, low = low, kind = kind, class = class, unusual = unusual,
+        return { sid = sid, name = name, kind = kind, class = class, unusual = unusual,
                  search = string.lower(name) .. " " .. low .. " " .. lk }
     end,
 })
@@ -257,10 +257,27 @@ local function FavButton(item)
 end
 
 ---Search box, group filter, pager and result table shared by both browsers.
+-- Reading the game database is started on the next game update, not while drawing (as the Armory does).
+local function StartReading(catalog)
+    Core.Defer(catalog.def.name .. " list", function() catalog:Start() end)
+end
+
+-- The group names for the filter combo, built once per group list instead of on every frame.
+local groupLabels = {}
+local function GroupLabels(groups)
+    local labels = groupLabels[groups]
+    if not labels then
+        labels = {}
+        for i, g in ipairs(groups) do labels[i] = g[1] end
+        groupLabels[groups] = labels
+    end
+    return labels
+end
+
 local function DrawBrowser(kind, catalog, groups, view, accept)
     if catalog.state == "idle" or catalog.state == "failed" then
         W.Wrapped("Reads every " .. (kind == "npc" and "character" or "vehicle") .. " the game knows, including ones added by mods. Takes a few seconds the first time.")
-        if W.Primary("Load the list##" .. kind) then catalog:Start() end
+        if W.Primary("Load the list##" .. kind) then StartReading(catalog) end
         return
     end
     if catalog.state == "building" then
@@ -274,16 +291,15 @@ local function DrawBrowser(kind, catalog, groups, view, accept)
     if changed and type(q) == "string" and q ~= view.query then view.query = q; view.page = 0 end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(210)
-    local labels = {}
-    for i, g in ipairs(groups) do labels[i] = g[1] end
+    local labels = GroupLabels(groups)
     local idx, picked = ImGui.Combo("##group" .. kind, view.group - 1, labels, #labels)
     if picked then view.group = Core.Clamp(idx + 1, 1, #groups); view.page = 0 end
     ImGui.SameLine()
-    if ImGui.SmallButton("Reload##" .. kind) then catalog:Start() return end
+    if ImGui.SmallButton("Reload##" .. kind) then StartReading(catalog) end
     W.Tooltip("Read the list again (after installing a mod without restarting, for example).")
 
     local group = groups[view.group] or groups[1]
-    local results = catalog:Filter(view.query, view.group .. "/" .. ui.favRev, function(item) return accept(item, group) end)
+    local results = catalog:Filter(view.query, view.group .. "/" .. ui.favRev, accept, group)
     local first, last = W.Pager(kind, view, #results, PAGE_SIZE)
 
     local flags = ImGuiTableFlags.RowBg + ImGuiTableFlags.BordersInnerH + ImGuiTableFlags.ScrollY + ImGuiTableFlags.SizingStretchProp

@@ -26,6 +26,7 @@ local Entities = require("modules/entities")
 local Catalog = require("modules/catalog")
 local Gui = require("modules/gui")
 local W = require("modules/widgets")
+local Fusion = require("modules/fusion")
 
 Core.config = Config.Load()
 if Config.loadError then Core.After(3, "config warning", function() Core.Notify(Config.loadError, "warn") end) end
@@ -43,8 +44,11 @@ hotkey("heal", "Heal", Player.Heal)
 hotkey("refill", "Refill health, stamina, RAM & charges", Player.RefillAll)
 hotkey("clearwanted", "Clear wanted level", function() Player.SetWanted(0) end)
 hotkey("ammo", "Give 250 of every ammo", function() Combat.GiveAmmo(250) end)
-hotkey("blink", "Blink forward", function() Teleport.Blink(Config.data.values.blinkDistance) end)
-hotkey("tpback", "Teleport back", Teleport.Back)
+hotkey("blink", "Blink forward", function()
+    local n = Config.data.values.blinkDistance
+    Core.Defer("blink", function() Teleport.Blink(n) end)
+end)
+hotkey("tpback", "Teleport back", function() Core.Defer("teleport back", Teleport.Back) end)
 hotkey("saveloc", "Save current location", function() Teleport.SaveHere(nil) end)
 hotkey("repair", "Repair current vehicle", Vehicles.Repair)
 hotkey("flip", "Flip vehicle upright", Vehicles.Flip)
@@ -112,6 +116,8 @@ end
 registerForEvent("onInit", function()
     stage("features init", Features.Init)
     stage("travel init", Teleport.Init)
+    -- Forged weapons need their records before a save is loaded, or the game cannot load them.
+    stage("fusion records", Fusion.Init)
     Core.OnSessionStart(Features.OnSession)
     Core.OnSessionStart(Entities.OnSession)
     Core.OnSessionStart(Picture.OnSession)
@@ -182,6 +188,7 @@ registerForEvent("onShutdown", function()
     pcall(function() Features.Unload() end)      -- e.g. Stop time must not outlive the mod
     pcall(Core.RunDelayed, true)
     pcall(Scenes.Stop, true)                     -- actors must not stay locked in an animation
+    pcall(Scenes.RemoveLeftovers)
     pcall(Entities.Unload)
     pcall(Picture.Unload)
     if Config.dirty then pcall(Config.Save) end
@@ -198,6 +205,8 @@ end)
 registerForEvent("onUnload", function()
     stage("features unload", Features.Unload)
     stage("delayed actions", Core.RunDelayed, true)      -- e.g. the protection noclip leaves on for a few seconds
+    stage("scenes stop", Scenes.Stop, true)              -- the next build starts without these actors: free them now
+    stage("scenes leftovers", Scenes.RemoveLeftovers)    -- devices that appeared since: this build updates no more
     stage("entities unload", Entities.Unload)
     stage("picture unload", Picture.Unload)
     pcall(function() Game.GetTimeSystem():UnsetTimeDilation("NightCityMenu") end)

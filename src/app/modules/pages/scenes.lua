@@ -39,6 +39,13 @@ Scenes.LIST = {
     { "rid__cinema_sex__06__v02", { 1, 3 } },
 }
 local LIST = Scenes.LIST
+local MAX_COMBOS = 30
+local CHILD_WORDS = { "child", "kid", "boy", "girl", "teen", "baby" }
+
+-- Devices that were asked for but had not appeared yet when the scene ended. The spawner can only
+-- remove a device it can see, so each is removed as soon as it shows up, or forgotten after a while.
+local LEFTOVER_WAIT = 10
+local leftover = {}             -- { id, till }
 
 local function Say(text, kind)
     Scenes.note = text
@@ -71,7 +78,7 @@ function Scenes.IsAdult(ent)
     pcall(function() texts[#texts + 1] = tostring(ent:GetCurrentAppearanceName().value or "") end)
     for _, text in ipairs(texts) do
         local lower = text:lower()
-        for _, word in ipairs({ "child", "kid", "boy", "girl", "teen", "baby" }) do
+        for _, word in ipairs(CHILD_WORDS) do
             if lower:find(word, 1, true) then child = true end
         end
     end
@@ -93,8 +100,7 @@ function Scenes.SetActor(slot, ent)
     if other and E.Key(other) == E.Key(id) then Say("Pick two different NPCs.", "warn") return false end
     if Scenes.playing or Scenes.pending then Scenes.Stop(true) end
     Scenes.actor[slot] = id
-    local name = "NPC"
-    name = Core.DisplayName(ent) or name
+    local name = Core.DisplayName(ent) or "NPC"
     Scenes.name[slot] = name
     Say(string.format("Actor %s: %s", slot == 1 and "A" or "B", name))
     return true
@@ -102,18 +108,43 @@ end
 
 function Scenes.Pick(slot) return Scenes.SetActor(slot, E.LookedAt()) end
 
+local function Current() return LIST[Scenes.scene] or LIST[1] end
+
+---The part number (as in the animation name) an actor plays in the current scene.
+local function PartNumber(slot)
+    local parts = Current()[2]
+    return parts[((Scenes.part[slot] - 1) % #parts) + 1]
+end
+
 ---The animation an actor plays in the current scene.
 function Scenes.AnimName(slot)
-    local scene = LIST[Scenes.scene] or LIST[1]
-    local parts = scene[2]
-    return string.format("%s_anim_sn%d", scene[1], parts[((Scenes.part[slot] - 1) % #parts) + 1])
+    return string.format("%s_anim_sn%d", Current()[1], PartNumber(slot))
 end
 
 local function Despawn(slot)
-    local dev, spawner = E.Resolve(Scenes.device[slot]), Spawner()
-    if dev and spawner then pcall(function() spawner.Despawn(dev) end) end
+    local id = Scenes.device[slot]
     Scenes.device[slot] = nil
+    local spawner = Spawner()
+    if id == nil or not spawner then return end
+    local dev = E.Resolve(id)
+    if dev then
+        pcall(function() spawner.Despawn(dev) end)
+    else
+        -- Stopped while the device was still appearing: without this it would stay in the world.
+        leftover[#leftover + 1] = { id = id, till = Core.time + LEFTOVER_WAIT }
+    end
 end
+
+local function RemoveLeftovers()
+    local spawner = Spawner()
+    for i = #leftover, 1, -1 do
+        local l = leftover[i]
+        local dev = spawner and E.Resolve(l.id)
+        if dev then pcall(function() spawner.Despawn(dev) end) end
+        if dev or not spawner or Core.time > l.till then table.remove(leftover, i) end
+    end
+end
+Scenes.RemoveLeftovers = RemoveLeftovers     -- also run once when this build unloads (init.lua)
 
 ---Ends the scene: both actors leave their animation and the two devices are removed.
 function Scenes.Stop(quiet)
@@ -127,8 +158,7 @@ function Scenes.Stop(quiet)
     if not quiet and was then Say("Stopped.") end
 end
 
--- Sends each actor to their part of the current scene. Used at the start and after every change.
-local function Play()
+local function SendActors()
     local workspots = Game.GetWorkspotSystem()
     for slot = 1, 2 do
         local npc, dev = E.Resolve(Scenes.actor[slot]), E.Resolve(Scenes.device[slot])
@@ -140,6 +170,19 @@ local function Play()
         workspots:PlayInDeviceSimple(dev, npc, false, COMPONENT, nil, nil, 0, 1, nil)
         workspots:SendJumpToAnimEnt(npc, Scenes.AnimName(slot), true)
     end
+    return true
+end
+
+-- Sends each actor to their part of the current scene. Used at the start and after every change.
+-- A refused call ends the scene, so no actor is left half way into it.
+local function Play()
+    local ok, sent = pcall(SendActors)
+    if not ok then
+        Scenes.Stop(true)
+        Say("The game refused the animation: " .. tostring(sent), "warn")
+        return false
+    end
+    if not sent then return false end
     Scenes.playing = true
     Say(string.format("Playing  A: %s   B: %s", Scenes.AnimName(1), Scenes.AnimName(2)))
     return true
@@ -154,15 +197,23 @@ function Scenes.Start()
     Scenes.Stop(true)
 
     -- Both devices share one spot and facing: the parts of a scene are made around one origin.
-    local pos = a:GetWorldPosition()
-    local yaw = a:GetWorldOrientation():ToEulerAngles().yaw
-    for slot = 1, 2 do
-        local transform = a:GetWorldTransform()
-        transform:SetPosition(pos)
-        transform:SetOrientationEuler(EulerAngles.new(0, 0, yaw))
-        Scenes.device[slot] = spawner.Spawn(DEVICE, transform, "")
+    local ok, err = pcall(function()
+        local pos = a:GetWorldPosition()
+        local yaw = a:GetWorldOrientation():ToEulerAngles().yaw
+        for slot = 1, 2 do
+            local transform = a:GetWorldTransform()
+            transform:SetPosition(pos)
+            transform:SetOrientationEuler(EulerAngles.new(0, 0, yaw))
+            Scenes.device[slot] = spawner.Spawn(DEVICE, transform, "")
+        end
+        pcall(function() Game.GetTeleportationFacility():Teleport(b, pos, EulerAngles.new(0, 0, yaw)) end)
+    end)
+    if not ok then
+        -- A device that was already asked for is removed again.
+        Scenes.Stop(true)
+        Say("Could not place the animation devices: " .. tostring(err), "warn")
+        return false
     end
-    pcall(function() Game.GetTeleportationFacility():Teleport(b, pos, EulerAngles.new(0, 0, yaw)) end)
     Scenes.pending = { at = Core.time + 0.1, tries = 0 }
     Say("Starting...")
     return true
@@ -176,11 +227,11 @@ end
 function Scenes.StepScene(by)
     Scenes.scene = ((Scenes.scene - 1 + by) % #LIST) + 1
     Scenes.part = { 1, 2 }
-    if Scenes.playing then Play() else Say("Scene: " .. LIST[Scenes.scene][1]) end
+    if Scenes.playing then Play() else Say("Scene: " .. Current()[1]) end
 end
 
 function Scenes.StepPart(slot)
-    Scenes.part[slot] = (Scenes.part[slot] % #LIST[Scenes.scene][2]) + 1
+    Scenes.part[slot] = (Scenes.part[slot] % #Current()[2]) + 1
     if Scenes.playing then Play() else Say(string.format("Actor %s part: %s", slot == 1 and "A" or "B", Scenes.AnimName(slot))) end
 end
 
@@ -193,21 +244,15 @@ end
 
 -- Saved combinations: a scene and the two parts that turned out to belong together ----------------------------
 
-Scenes.MAX_COMBOS = 30
-
-local function PartNumber(slot)
-    local parts = LIST[Scenes.scene][2]
-    return parts[((Scenes.part[slot] - 1) % #parts) + 1]
-end
-
 ---Remembers the scene and parts showing now. Saving the same combination twice keeps one.
 function Scenes.SaveCombo()
     local list = Config.data.sceneCombos
-    local scene, a, b = LIST[Scenes.scene][1], PartNumber(1), PartNumber(2)
+    local scene, a, b = Current()[1], PartNumber(1), PartNumber(2)
     for _, c in ipairs(list) do
-        if c.scene == scene and c.a == a and c.b == b then Say("That combination is already saved.") return false end
+        -- Entries are not checked when the config loads; a hand-edited one must not break saving.
+        if type(c) == "table" and c.scene == scene and c.a == a and c.b == b then Say("That combination is already saved.") return false end
     end
-    if #list >= Scenes.MAX_COMBOS then Say("The list is full: delete a combination first.", "warn") return false end
+    if #list >= MAX_COMBOS then Say("The list is full: delete a combination first.", "warn") return false end
     list[#list + 1] = { name = string.format("%s  (A %d, B %d)", scene, a, b), scene = scene, a = a, b = b }
     Config.Touch()
     Say("Combination saved.")
@@ -243,15 +288,19 @@ function Scenes.DeleteCombo(index)
     return true
 end
 
----NPCs the Spawner made that are in the world right now: { entry, ent }.
+-- The list is drawn on every frame; looking every NPC up again that often is not needed.
+local spawnedCache = { at = -math.huge, list = {} }
+
+---Entries (`E.list`) of NPCs the Spawner made that are in the world right now, at most 12.
+---Entries only: handles are looked up again when one is used.
 function Scenes.SpawnedActors()
+    if Core.time - spawnedCache.at < 0.5 then return spawnedCache.list end
     local list = {}
     for _, e in ipairs(E.list) do
-        if e.kind == "npc" and #list < 12 then
-            local ent = E.Resolve(e.id)
-            if ent then list[#list + 1] = { entry = e, ent = ent } end
-        end
+        if #list >= 12 then break end
+        if e.kind == "npc" and E.Resolve(e.id) then list[#list + 1] = e end
     end
+    spawnedCache.at, spawnedCache.list = Core.time, list
     return list
 end
 
@@ -265,16 +314,13 @@ end
 
 ---Called on every game update: waits for the devices, and ends the scene when an actor is gone.
 function Scenes.Update()
+    if #leftover > 0 then RemoveLeftovers() end
     local p = Scenes.pending
     if p and Core.time >= p.at then
         p.at, p.tries = Core.time + 0.1, p.tries + 1
         if E.Resolve(Scenes.device[1]) and E.Resolve(Scenes.device[2]) then
             Scenes.pending = nil
-            local ok, err = pcall(Play)
-            if not ok then
-                Scenes.Stop(true)
-                Say("The game refused the animation: " .. tostring(err), "warn")
-            end
+            Play()
         elseif p.tries > 30 then
             Scenes.Stop(true)
             Say("The animation device never appeared. Is Appearance Menu Mod's archive installed?", "warn")
@@ -289,6 +335,8 @@ end
 -- Another save is another world: nothing carries over.
 Core.OnSessionStart(function()
     Scenes.Stop(true)
+    leftover = {}               -- IDs from the old world mean nothing in this one
+    spawnedCache.at = -math.huge
     Scenes.actor, Scenes.name = { nil, nil }, { "-", "-" }
     Scenes.note = "Pick two NPCs to begin."
 end)
@@ -309,19 +357,19 @@ function Scenes.Draw()
     local spawned = Scenes.SpawnedActors()
     if #spawned > 0 then
         W.Dim("Or use an NPC you spawned:")
-        for i, s in ipairs(spawned) do
+        for i, e in ipairs(spawned) do
             ImGui.PushID("spawned" .. i)
-            if ImGui.SmallButton("A") then local id = s.entry.id; Core.Defer("scene actor", function() Scenes.SetActor(1, E.Resolve(id)) end) end
+            if ImGui.SmallButton("A") then local id = e.id; Core.Defer("scene actor", function() Scenes.SetActor(1, E.Resolve(id)) end) end
             ImGui.SameLine()
-            if ImGui.SmallButton("B") then local id = s.entry.id; Core.Defer("scene actor", function() Scenes.SetActor(2, E.Resolve(id)) end) end
+            if ImGui.SmallButton("B") then local id = e.id; Core.Defer("scene actor", function() Scenes.SetActor(2, E.Resolve(id)) end) end
             ImGui.SameLine()
-            ImGui.Text(tostring(s.entry.label or "NPC"))
+            ImGui.Text(tostring(e.label or "NPC"))
             ImGui.PopID()
         end
     end
 
     W.Section("Scene", string.format("%d of %d", Scenes.scene, #LIST))
-    W.KeyValue("Scene", LIST[Scenes.scene][1])
+    W.KeyValue("Scene", Current()[1])
     if W.Button("< Previous##scene") then Core.Defer("scene step", function() Scenes.StepScene(-1) end) end
     ImGui.SameLine()
     if W.Button("Next >##scene") then Core.Defer("scene step", function() Scenes.StepScene(1) end) end
@@ -333,7 +381,7 @@ function Scenes.Draw()
     end
     W.Help("Which two parts belong together differs per scene. If the actors do not line up, step each actor's part until they do.")
 
-    W.Section("Saved combinations", string.format("%d of %d", #Config.data.sceneCombos, Scenes.MAX_COMBOS))
+    W.Section("Saved combinations", string.format("%d of %d", #Config.data.sceneCombos, MAX_COMBOS))
     if W.Button("Save this combination") then Scenes.SaveCombo() end
     W.Help("When the two actors line up, save the scene and parts here so you can get back to them with one click.")
     local remove
@@ -343,7 +391,7 @@ function Scenes.Draw()
         ImGui.SameLine()
         if ImGui.SmallButton("Delete") then remove = i end
         ImGui.SameLine()
-        ImGui.Text(tostring(c.name))
+        ImGui.Text(tostring(type(c) == "table" and c.name or "?"))
         ImGui.PopID()
     end
     if remove then Scenes.DeleteCombo(remove) end

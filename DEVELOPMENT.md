@@ -76,6 +76,10 @@ to load in the game, the loader keeps the previous build running and shows the e
   - `IsPausedState` cached in `Core.cache` is only refreshed while the game runs; overlays ask `Core.Paused()`.
   - What a mod or quickhack does is text on its `OnAttach()` / `OnEquip()` packages (`UIData()`), with `{int_N}`,
     `{float_N}` and `{stat_N}` placeholders (`D.Effects` in `modules/itemdata.lua`).
+  - Iconic perk fusion (`modules/fusion.lua`): `TweakDB:CloneRecord`, then `SetFlat` of the `OnAttach` / `OnEquip`
+    lists as a Lua table of TweakDBIDs, works. The copy survives save + full restart (rebuilt in
+    `onInit` before the save loads) and is rebuilt again harmlessly on hot reload. Perks fire on another weapon
+    unless they belong to a mechanic it lacks (Tech charge perks do nothing on a Power revolver).
 - The Armory page (`pages/armory.lua`) owns everything about items: its Quick give and Loot roll tabs draw parts of
   `pages/inventory.lua` and `pages/loot.lua`, which are no longer pages of their own.
 - Game pictures (`modules/picture.lua`) are widgets on the game's HUD layer, reached through Codeware. Pages only call

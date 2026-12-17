@@ -11,45 +11,48 @@ local REASON = "NightCityMenu"
 
 -- Shared damage hook: one observer serves invulnerability and the damage multiplier.
 local damageHookInstalled = false
-Player.hitListeners = {}
+local hitListeners = {}
 
 ---Calls fn(hitEvent, target) for every hit the player lands. It runs inside the game's damage code:
 ---only take notes there, and act on them in the next update.
 function Player.AddHitListener(fn)
-    table.insert(Player.hitListeners, fn)
+    table.insert(hitListeners, fn)
+end
+
+-- Runs for every hit in the world, NPCs on NPCs included: defined once, so a busy fight makes no new closures.
+local function OnDamage(hitEvent)
+    local target = hitEvent.target
+    local targetIsPlayer = target and target:IsPlayer()
+
+    if targetIsPlayer and Features.byId.godmode.enabled then
+        hitEvent.attackComputed:SetAttackValues({ 0 })
+        return
+    end
+
+    if targetIsPlayer then return end
+    local instigator = hitEvent.attackData:GetInstigator()
+    if not (instigator and instigator:IsPlayer()) then return end
+
+    local dm, one = Features.byId.damagemult, Features.byId.onehit
+    local mult = (dm and dm.enabled) and Config.data.values.damageMultiplier or 1
+    if one and one.enabled then mult = mult * 1000 end
+    if mult ~= 1 then
+        local values = hitEvent.attackComputed:GetAttackValues()
+        for i, v in ipairs(values) do values[i] = v * mult end
+        hitEvent.attackComputed:SetAttackValues(values)
+    end
+    -- Bullet effects (Combat page). Only notes the hit; the effect itself runs on the next update.
+    -- Protected on its own, so an error there cannot keep the hit from the listeners below.
+    if Player.onPlayerHit then pcall(Player.onPlayerHit, hitEvent, target) end
+    -- Others that want to know about the player's hits (hit markers, damage numbers, statistics).
+    for _, listener in ipairs(hitListeners) do pcall(listener, hitEvent, target) end
 end
 
 function Player.InstallDamageHook()
     if damageHookInstalled then return end
     damageHookInstalled = true
-
-    ObserveBefore("StatPoolsManager", "ApplyDamage;gameHitEventBoolarray<SDamageDealt>", function(hitEvent, _)
-        pcall(function()
-            local target = hitEvent.target
-            local targetIsPlayer = target and target:IsPlayer()
-
-            if targetIsPlayer and Features.byId.godmode.enabled then
-                hitEvent.attackComputed:SetAttackValues({ 0 })
-                return
-            end
-
-            if targetIsPlayer then return end
-            local instigator = hitEvent.attackData:GetInstigator()
-            if not (instigator and instigator:IsPlayer()) then return end
-
-            local dm, one = Features.byId.damagemult, Features.byId.onehit
-            local mult = (dm and dm.enabled) and Config.data.values.damageMultiplier or 1
-            if one and one.enabled then mult = mult * 1000 end
-            if mult ~= 1 then
-                local values = hitEvent.attackComputed:GetAttackValues()
-                for i, v in ipairs(values) do values[i] = v * mult end
-                hitEvent.attackComputed:SetAttackValues(values)
-            end
-            -- Bullet effects (Combat page). Only notes the hit; the effect itself runs on the next update.
-            if Player.onPlayerHit then Player.onPlayerHit(hitEvent, target) end
-            -- Others that want to know about the player's hits (hit markers, damage numbers, statistics).
-            for _, listener in ipairs(Player.hitListeners) do pcall(listener, hitEvent, target) end
-        end)
+    ObserveBefore("StatPoolsManager", "ApplyDamage;gameHitEventBoolarray<SDamageDealt>", function(hitEvent)
+        pcall(OnDamage, hitEvent)
     end)
 end
 
@@ -87,7 +90,8 @@ end
 
 Player.ModifierFeature = ModifierFeature
 
----A slider for a value a stat feature is built from. The feature is rebuilt when the slider is let go.
+---A slider for a value a stat feature is built from. The feature is rebuilt when the slider is let go,
+---on the next game update: rebuilding changes the player's stats, which is not done while drawing.
 function Player.TuneSlider(feature, label, key, min, max, fmt, isInt)
     local values = Config.data.values
     ImGui.SetNextItemWidth(220)
@@ -105,8 +109,21 @@ function Player.TuneSlider(feature, label, key, min, max, fmt, isInt)
     local active = ImGui.IsItemActive and ImGui.IsItemActive()
     if feature._retune and not active then
         feature._retune = false
-        feature.rebuild()
+        Core.Defer(feature.name, feature.rebuild)
     end
+end
+
+---A whole-number slider for a value read straight from the config (nothing to rebuild). True when it moved.
+local function ValueSlider(label, key, min, max, fmt)
+    local values = Config.data.values
+    ImGui.SetNextItemWidth(220)
+    local v, used = ImGui.SliderInt(label, values[key], min, max, fmt)
+    if used and type(v) == "number" then
+        values[key] = v
+        Config.Touch()
+        return true
+    end
+    return false
 end
 
 -- Survival ------------------------------------------------------------------------------------------
@@ -161,12 +178,7 @@ local autoheal = Features.Define({
     end,
 })
 
-autoheal.draw = function()
-    local values = Config.data.values
-    ImGui.SetNextItemWidth(220)
-    local v, used = ImGui.SliderInt("Heal below##autoheal", values.autoHealAt, 5, 95, "%d%% health")
-    if used and type(v) == "number" then values.autoHealAt = v; Config.Touch() end
-end
+autoheal.draw = function() ValueSlider("Heal below##autoheal", "autoHealAt", 5, 95, "%d%% health") end
 
 ModifierFeature({
     id = "immunity", page = "player", group = "Survival",
@@ -241,12 +253,7 @@ zoomFeature = Features.Define({
 })
 
 local function FovSlider(label, key, min, max)
-    local values = Config.data.values
-    ImGui.SetNextItemWidth(220)
-    local v, used = ImGui.SliderInt(label, values[key], min, max, "%d degrees")
-    if used and type(v) == "number" then
-        values[key] = v
-        Config.Touch()
+    if ValueSlider(label, key, min, max, "%d degrees") then
         Core.Defer("field of view", function() ApplyFov(Core.Player()) end)
     end
 end
@@ -308,10 +315,12 @@ ModifierFeature({
 -- Noclip: the player is moved by teleporting a little every frame, in the direction the camera
 -- looks. Movement input is read from the game's own actions, so it follows your key bindings.
 local FLY_REASON = "NightCityMenuFly"
-local fly = { x = 0, y = 0, up = 0, down = 0, keys = {}, pos = nil }
+-- god: the fly protection is on the player. landing: counts switch-offs, so only the latest one's timer takes it away.
+local fly = { x = 0, y = 0, up = 0, down = 0, keys = {}, pos = nil, god = false, landing = 0 }
 
 local function ResetFlyInput()
-    fly.x, fly.y, fly.up, fly.down, fly.keys = 0, 0, 0, 0, {}
+    fly.x, fly.y, fly.up, fly.down = 0, 0, 0, 0
+    for k in pairs(fly.keys) do fly.keys[k] = nil end     -- runs every frame while the overlay is open: no new table
 end
 
 local function ActionInfo(action)
@@ -329,7 +338,7 @@ end
 
 local FLY_KEYS = { Forward = true, Back = true, Left = true, Right = true }
 
-function Player.FlyAction(action)
+local function FlyAction(action)
     local name, kind, value = ActionInfo(action)
     if type(name) ~= "string" or type(kind) ~= "string" then return end
     local pressed, released = kind == "BUTTON_PRESSED", kind == "BUTTON_RELEASED"
@@ -359,25 +368,34 @@ local noclip = Features.Define({
     init = function()
         Observe("PlayerPuppet", "OnAction", function(_, action)
             local f = Features.byId.noclip
-            if f and f.enabled then pcall(Player.FlyAction, action) end
+            if f and f.enabled then pcall(FlyAction, action) end
         end)
     end,
     enable = function(player)
         ResetFlyInput()
         fly.pos = nil
-        Game.GetGodModeSystem():AddGodMode(player:GetEntityID(), gameGodModeType.Immortal, FLY_REASON)
+        -- Switched on again before the last landing protection ran out (a held key does that): that one is
+        -- taken off first, so there is only ever one to remove and none is left behind for good.
+        local gms, id = Game.GetGodModeSystem(), player:GetEntityID()
+        if fly.god then gms:RemoveGodMode(id, gameGodModeType.Immortal, FLY_REASON) end
+        gms:AddGodMode(id, gameGodModeType.Immortal, FLY_REASON)
+        fly.god = true
     end,
     disable = function()
         ResetFlyInput()
         fly.pos = nil
-        -- Stay protected while dropping back to the ground.
+        -- Stay protected while dropping back to the ground. Only the latest switch-off's timer counts.
+        fly.landing = fly.landing + 1
+        local mine = fly.landing
         Core.After(6, "noclip landing", function()
             local f, player = Features.byId.noclip, Core.Player()
-            if (f and f.enabled) or not player then return end
+            if (f and f.enabled) or fly.landing ~= mine or not fly.god or not player then return end
+            fly.god = false
             Game.GetGodModeSystem():RemoveGodMode(player:GetEntityID(), gameGodModeType.Immortal, FLY_REASON)
         end)
     end,
-    session = function() fly.pos = nil; ResetFlyInput() end,
+    -- A loaded save has a new player without the protection.
+    session = function() fly.pos = nil; fly.god = false; ResetFlyInput() end,
     update = function(player, dt)
         if Core.cache.inVehicle then fly.pos = nil return end
         if Core.overlayOpen then ResetFlyInput() end     -- keys released while the overlay has the keyboard are never seen
@@ -405,12 +423,7 @@ local noclip = Features.Define({
             EulerAngles.new(0, 0, player:GetWorldYaw()))
     end,
 })
-noclip.draw = function()
-    local values = Config.data.values
-    ImGui.SetNextItemWidth(220)
-    local v, used = ImGui.SliderInt("Fly speed##fly", values.flySpeed, 3, 80, "%d m/s")
-    if used and type(v) == "number" then values.flySpeed = v; Config.Touch() end
-end
+noclip.draw = function() ValueSlider("Fly speed##fly", "flySpeed", 3, 80, "%d m/s") end
 
 -- Cyberware & items ---------------------------------------------------------------------------------
 
@@ -456,15 +469,9 @@ local carry = ModifierFeature({
     modifiers = function() return { { "CarryCapacity", "Additive", Config.data.values.carryCapacity } } end,
 })
 carry.draw = function()
-    ImGui.SetNextItemWidth(220)
-    local v, used = ImGui.SliderInt("Bonus weight##carry", Config.data.values.carryCapacity, 50, 5000)
-    if used then
-        Config.data.values.carryCapacity = v
-        Config.Touch()
-    end
-    if ImGui.IsItemDeactivatedAfterEdit and ImGui.IsItemDeactivatedAfterEdit() then carry.rebuild() end
+    Player.TuneSlider(carry, "Bonus weight##carry", "carryCapacity", 50, 5000, "%d", true)
     ImGui.SameLine()
-    if ImGui.SmallButton("Apply##carry") then carry.rebuild() end
+    if ImGui.SmallButton("Apply##carry") then Core.Defer(carry.name, carry.rebuild) end
 end
 
 ModifierFeature({
@@ -586,7 +593,7 @@ local function TraceBlocked()
     return f ~= nil and f.enabled
 end
 
-function Player.IsRevealEvent(evt)
+local function IsRevealEvent(evt)
     local ok, reveal = pcall(function() return evt.settings.isRevealPositionAction end)
     return ok and reveal == true
 end
@@ -594,7 +601,6 @@ end
 -- Every stop is counted, and written to the log at most once every few seconds with the running count,
 -- so a bug report shows whether the hooks ever fired without a quickhack fight flooding the log.
 local traceLog = { checks = 0, events = 0, lastCheck = -math.huge, lastEvent = -math.huge }
-Player.traceLog = traceLog
 
 local function NoteTraceStop(kind)
     local now = Core.time or 0
@@ -624,7 +630,7 @@ Features.Define({
             return false
         end)
         Override("PlayerPuppet", "OnHackTargetEvent", function(this, evt, wrapped)
-            if TraceBlocked() and Player.IsRevealEvent(evt) then
+            if TraceBlocked() and IsRevealEvent(evt) then
                 pcall(NoteTraceStop, "event")
                 return false
             end
@@ -639,10 +645,14 @@ local function Prevention()
     return Game.GetScriptableSystemsContainer():Get("PreventionSystem")
 end
 
+-- Heal, Refill and the wanted level are asked for from buttons on several pages and from hotkeys: they put
+-- themselves on the next game update, so no caller changes the game while the overlay is drawn.
 function Player.SetWanted(stars)
-    Core.WithPlayer("Wanted level", function()
-        Prevention():ChangeHeatStage(stars, "")
-        Core.Notify(stars == 0 and "Wanted level cleared." or ("Wanted level set to " .. stars .. "."))
+    Core.Defer("wanted level", function()
+        Core.WithPlayer("Wanted level", function()
+            Prevention():ChangeHeatStage(stars, "")
+            Core.Notify(stars == 0 and "Wanted level cleared." or ("Wanted level set to " .. stars .. "."))
+        end)
     end)
 end
 
@@ -668,29 +678,35 @@ Features.Define({
 -- Actions (drawn by the UI) -------------------------------------------------------------------------
 
 function Player.Heal()
-    Core.WithPlayer("Heal", function(player)
-        local sps = Game.GetStatPoolsSystem()
-        sps:RequestSettingStatPoolMaxValue(player:GetEntityID(), gamedataStatPoolType.Health, player)
-        Core.Notify("Health restored.")
+    Core.Defer("heal", function()
+        Core.WithPlayer("Heal", function(player)
+            local sps = Game.GetStatPoolsSystem()
+            sps:RequestSettingStatPoolMaxValue(player:GetEntityID(), gamedataStatPoolType.Health, player)
+            Core.Notify("Health restored.")
+        end)
     end)
 end
 
+local REFILL_POOLS = { "Health", "Stamina", "Memory", "Oxygen", "HealingItemsCharges", "GrenadesCharges",
+                       "ProjectileLauncherCharges", "CWMaskCharges" }
+
 function Player.RefillAll()
-    Core.WithPlayer("Refill", function(player)
-        local sps = Game.GetStatPoolsSystem()
-        local id = player:GetEntityID()
-        for _, name in ipairs({ "Health", "Stamina", "Memory", "Oxygen", "HealingItemsCharges", "GrenadesCharges",
-                                "ProjectileLauncherCharges", "CWMaskCharges" }) do
-            local pool = gamedataStatPoolType[name]
-            if pool ~= nil then pcall(function() sps:RequestSettingStatPoolMaxValue(id, pool, player) end) end
-        end
-        Core.Notify("Health, stamina, RAM and charges refilled.")
+    Core.Defer("refill", function()
+        Core.WithPlayer("Refill", function(player)
+            local sps = Game.GetStatPoolsSystem()
+            local id = player:GetEntityID()
+            for _, name in ipairs(REFILL_POOLS) do
+                local pool = gamedataStatPoolType[name]
+                if pool ~= nil then pcall(function() sps:RequestSettingStatPoolMaxValue(id, pool, player) end) end
+            end
+            Core.Notify("Health, stamina, RAM and charges refilled.")
+        end)
     end)
 end
 
 -- Self effects: the game's own buffs, put on the player ------------------------------------------------
 
-Player.SELF_EFFECTS = {
+local SELF_EFFECTS = {
     { "Berserk",         "BaseStatusEffect.BerserkPlayerBuff" },
     { "Sandevistan",     "BaseStatusEffect.SandevistanPlayerBuff" },
     { "Kerenzikov",      "BaseStatusEffect.KerenzikovPlayerBuff" },
@@ -709,7 +725,7 @@ local NEGATIVE_EFFECTS = {
 }
 
 function Player.SelfEffect(index)
-    local effect = Player.SELF_EFFECTS[index]
+    local effect = SELF_EFFECTS[index]
     if not effect then return end
     Core.Defer("self effect", function()
         Core.WithPlayer(effect[1], function(player)
@@ -774,7 +790,7 @@ end
 
 local function DrawSelfEffects()
     W.Section("Self effects", "the game's own buffs, on you")
-    for i, effect in ipairs(Player.SELF_EFFECTS) do
+    for i, effect in ipairs(SELF_EFFECTS) do
         if (i - 1) % 5 ~= 0 then ImGui.SameLine() end
         if W.Button(effect[1] .. "##self", 124) then Player.SelfEffect(i) end
     end
@@ -784,22 +800,19 @@ end
 
 function Player.DrawActions()
     W.Section("Quick actions")
-    if W.Primary("Heal", 120) then Core.Defer("heal", Player.Heal) end
+    if W.Primary("Heal", 120) then Player.Heal() end
     ImGui.SameLine()
-    if W.Button("Refill everything", 160) then Core.Defer("refill", Player.RefillAll) end
+    if W.Button("Refill everything", 160) then Player.RefillAll() end
     ImGui.SameLine()
     if W.Button("Quick save", 120) then Player.QuickSave() end
     DrawSelfEffects()
 
     W.Section("Wanted level")
-    local v = Config.data.values
-    ImGui.SetNextItemWidth(220)
-    local stars, used = ImGui.SliderInt("Stars##wanted", v.wantedStars, 1, 5)
-    if used then v.wantedStars = stars; Config.Touch() end
+    ValueSlider("Stars##wanted", "wantedStars", 1, 5, "%d")
     ImGui.SameLine()
-    if W.Button("Set##wanted") then local n = v.wantedStars; Core.Defer("wanted level", function() Player.SetWanted(n) end) end
+    if W.Button("Set##wanted") then Player.SetWanted(Config.data.values.wantedStars) end
     ImGui.SameLine()
-    if W.Primary("Clear##wanted") then Core.Defer("clear wanted", function() Player.SetWanted(0) end) end
+    if W.Primary("Clear##wanted") then Player.SetWanted(0) end
     W.Dim(string.format("Current heat: %d star(s)", Core.cache.heat or 0))
 end
 

@@ -23,6 +23,7 @@ local Console = require("modules/pages/console")
 local Scenes = require("modules/pages/scenes")
 local Armory = require("modules/pages/armory")
 local Picture = require("modules/picture")
+local Profiles = require("modules/profiles")
 local E = require("modules/entities")
 
 local UI = { search = "" }
@@ -61,7 +62,7 @@ local NAV = {
 -- Icon (Material Design name) for each page; pages without one simply show no icon.
 local ICONS = {
     home = "ViewDashboard", player = "Account", combat = "Pistol", visuals = "CrosshairsGps", progression = "TrendingUp",
-    armory = "Warehouse", inventory = "BagPersonal", loot = "TreasureChest", vehicles = "Car", world = "Earth", teleport = "MapMarker",
+    armory = "Warehouse", vehicles = "Car", world = "Earth", teleport = "MapMarker",
     spawner = "AccountMultiplePlus", peds = "AccountCog", scenes = "AccountHeart", console = "Console", graphics = "Monitor", settings = "Cog",
 }
 local GROUP_OF = {}
@@ -71,10 +72,11 @@ end
 
 local KIND_ICONS = { ok = "CheckCircle", info = "Information", warn = "Alert", error = "CloseCircle" }
 
+local WARN_COLOR = { 1, 0.7, 0.2, 1 }   -- the same in every theme
 local KIND_COLORS = {
     ok = function() return Theme.current.accent end,
     info = function() return Theme.current.accent2 end,
-    warn = function() return { 1, 0.7, 0.2, 1 } end,
+    warn = function() return WARN_COLOR end,
     error = function() return Theme.current.danger end,
 }
 
@@ -102,9 +104,9 @@ function UI.TogglePin(id)
     Core.Notify(Features.byId[id].name .. (pinned[id] and " pinned to Favourites" or " removed from Favourites"), "info")
 end
 
----One toggle: name on the left, switch on the right. The description is a tooltip in compact mode.
----One toggle row. brief = the switch only, without the feature's own controls (used by the Home lists,
----where a feature with many settings would bury everything below it).
+---One toggle row: name on the left, switch on the right. The description is a tooltip in compact mode.
+---brief = the switch only, without the feature's own controls (used by the Home lists, where a feature
+---with many settings would bury everything below it).
 local function DrawFeature(f, showPage, brief)
     local p = Theme.current
     ImGui.PushID(f.id)
@@ -135,8 +137,6 @@ local function DrawFeature(f, showPage, brief)
     end
     ImGui.PopID()
 end
-
-UI.DrawFeatureRow = DrawFeature
 
 local function DrawGroupCard(page, group)
     W.BeginCard(group)
@@ -196,28 +196,32 @@ end
 
 -- Settings page --------------------------------------------------------------------------------------------
 
+---A settings checkbox bound to Config.data.settings[key], with an optional (?) help marker.
+local function SettingCheck(label, key, help)
+    local s = Config.data.settings
+    local v, p = ImGui.Checkbox(label, s[key])
+    if p then s[key] = v; Config.Touch() end
+    if help then W.Help(help) end
+end
+
 local function DrawSettings()
     local s = Config.data.settings
 
     W.Section("Appearance")
-    ImGui.SetNextItemWidth(200)
     local names = Theme.Names()
+    -- A theme number from a newer version (or a hand edit) shows the theme actually in use.
+    local shown = Theme.palettes[s.theme] and s.theme or Theme.DEFAULT
     ImGui.SetNextItemWidth(200)
-    local idx, changed = ImGui.Combo("Theme", s.theme - 1, names, #names)
-    if changed then s.theme = idx + 1; Theme.Select(s.theme); Config.Touch() end
+    local idx, changed = ImGui.Combo("Theme", shown - 1, names, #names)
+    if changed and type(idx) == "number" then s.theme = idx + 1; Theme.Select(s.theme); Config.Touch() end
     ImGui.SetNextItemWidth(200)
     local scale, used = ImGui.SliderFloat("Text size", s.fontScale, 0.8, 1.5, "%.2f")
-    if used then s.fontScale = scale; Config.Touch() end
-    local function check(label, key, help)
-        local v, p = ImGui.Checkbox(label, s[key])
-        if p then s[key] = v; Config.Touch() end
-        if help then W.Help(help) end
-    end
+    if used and type(scale) == "number" then s.fontScale = scale; Config.Touch() end
     ImGui.SetNextItemWidth(200)
     local opacity, moved = ImGui.SliderFloat("Window opacity", s.opacity or 0.97, 0.55, 1.0, "%.2f")
     if moved and type(opacity) == "number" then s.opacity = opacity; Config.Touch() end
-    check("Effects", "effects", "Gradients, glow, corner marks and animation. Turn off for a flat, quieter look.")
-    check("Compact rows", "compactRows", "One line per toggle; hover a name for its description. Turn off to show descriptions under each toggle.")
+    SettingCheck("Effects", "effects", "Gradients, glow, corner marks and animation. Turn off for a flat, quieter look.")
+    SettingCheck("Compact rows", "compactRows", "One line per toggle; hover a name for its description. Turn off to show descriptions under each toggle.")
 
     W.Section("Notifications & HUD")
     do
@@ -225,33 +229,34 @@ local function DrawSettings()
         if pressed then Core.SetCleanScreen(hidden == true) end
         W.Help("Hides everything the menu draws over the game (HUD, ESP, radar, FPS counter) without switching anything off. Also a hotkey; not remembered after a restart.")
     end
-    check("Toasts", "toasts", "Small pop-ups in the corner when something happens.")
+    SettingCheck("Toasts", "toasts", "Small pop-ups in the corner when something happens.")
     if s.toasts then
         ImGui.SetNextItemWidth(200)
         local secs, held = ImGui.SliderFloat("Toast time", s.toastSeconds or 3.5, 1.5, 12, "%.1f s")
         if held and type(secs) == "number" then s.toastSeconds = secs; Config.Touch() end
     end
-    check("Game HUD messages", "hudWarnings", "Also show messages with the game's own on-screen warning text.")
-    check("Active-features HUD", "hud", "Lists active toggles on screen while the CET overlay is closed.")
-    check("Info readout", "hudInfo", "Adds the clock, the direction you face, your coordinates, your vehicle's speed and the distance to the tracked quest objective to the HUD.")
+    SettingCheck("Game HUD messages", "hudWarnings", "Also show messages with the game's own on-screen warning text.")
+    SettingCheck("Active-features HUD", "hud", "Lists active toggles on screen while the CET overlay is closed.")
+    SettingCheck("Info readout", "hudInfo", "Adds the clock, the direction you face, your coordinates, your vehicle's speed and the distance to the tracked quest objective to the HUD.")
     if s.hud or s.hudInfo then
         ImGui.SameLine()
         ImGui.SetNextItemWidth(140)
         local c, ch = ImGui.Combo("##corner", s.hudCorner, { "Top left", "Top right", "Bottom left", "Bottom right" }, 4)
         if ch then s.hudCorner = c; Config.Touch() end
     end
-    check("Remember toggles", "rememberFeatures", "Switch your toggles back on automatically the next time you start the game. Within one play session they always stay on across save loads.")
+    SettingCheck("Remember toggles", "rememberFeatures", "Switch your toggles back on automatically the next time you start the game. Within one play session they always stay on across save loads.")
 
-    require("modules/profiles").Draw(Core.time)
+    Profiles.Draw(Core.time)
 
     W.Section("Hotkeys")
     W.Wrapped("Every toggle and quick action can be bound in the CET overlay -> Bindings tab, under Night City Menu.")
 
     W.Section("Safety")
     if W.Danger("Disable all features", 200) then Features.DisableAll() end
-    if Features.CanRestore() > 0 then
+    local restorable = Features.CanRestore()
+    if restorable > 0 then
         ImGui.SameLine()
-        if W.Button(string.format("Restore (%d)", Features.CanRestore()), 120) then Core.Defer("restore toggles", Features.RestoreAll) end
+        if W.Button(string.format("Restore (%d)", restorable), 120) then Core.Defer("restore toggles", Features.RestoreAll) end
         W.Tooltip("Switches the toggles from the last panic back on.")
     end
     ImGui.SameLine()
@@ -315,22 +320,38 @@ end
 
 -- Home page ---------------------------------------------------------------------------------------------------
 
+-- Tiles are clicked while the overlay is being drawn, so each action reaches the world on the next game
+-- update: through Core.Defer here, or inside the page's own function (quick save, repair, loot drop).
 local QUICK_ACTIONS = {
-    { "heal",   "MedicalBag",    "Heal",            function() Player.Heal() end },
+    { "heal",   "MedicalBag",    "Heal",            function() Player.Heal() end },   -- these three wait for the next update by themselves
     { "refill", "Battery",       "Refill all",      function() Player.RefillAll() end },
     { "heat",   "PoliceBadge",   "Clear heat",      function() Player.SetWanted(0) end },
     { "save",   "ContentSave",   "Quick save",      function() Player.QuickSave() end },
     { "pin",    "MapMarker",     "To map pin",      function() Core.Defer("teleport to pin", Teleport.ToPin) end },
-    { "back",   "ArrowULeftTop", "Teleport back",   function() Teleport.Back() end },
+    { "back",   "ArrowULeftTop", "Teleport back",   function() Core.Defer("teleport back", Teleport.Back) end },
     { "repair", "Wrench",        "Repair vehicle",  function() Vehicles.Repair() end },
     { "loot",   "TreasureChest", "Drop loot",       function() Loot.Drop(Config.data.values.lootCount) end },
 }
+
+-- The page tiles: every page but Home itself. PAGES never changes, so the list is built once.
+local HOME_TILES = {}
+for _, page in ipairs(PAGES) do
+    if page.id ~= "home" then HOME_TILES[#HOME_TILES + 1] = page end
+end
 
 function UI.DrawHome(now)
     local p = Theme.current
     local c = Core.cache
     local inGame = Core.InGame() and c.valid
     local gap = 8
+
+    -- One pass over the toggles for everything below: favourites, the active list and its count.
+    local pinned = Config.data.pinned
+    local favourites, active = {}, {}
+    for _, f in ipairs(Features.list) do
+        if pinned[f.id] then favourites[#favourites + 1] = f end
+        if f.enabled then active[#active + 1] = f end
+    end
 
     if Config.data.settings.welcomeDone ~= true then
         W.Section("Getting started", "four things worth knowing")
@@ -350,7 +371,7 @@ function UI.DrawHome(now)
             { "CashMultiple", "Eddies",      Core.FormatMoney(c.money) },
             { "ClockOutline", "Clock",       string.format("%02d:%02d", c.hour or 0, c.minute or 0) },
             { "PoliceBadge",  "Heat",        heat > 0 and (heat .. " star" .. (heat > 1 and "s" or "")) or "none", heat > 0 and p.danger or nil },
-            { "LightningBolt", "Active",     Features.CountActive() .. " toggles", p.accent2 },
+            { "LightningBolt", "Active",     #active .. " toggles", p.accent2 },
         }
         local cols, w = W.Columns(#stats, 132, gap)
         local h = W.LineHeight() * 2 + 16
@@ -373,38 +394,32 @@ function UI.DrawHome(now)
         if W.Confirm("homepanic", W.Label("Power", "Panic: everything off"), now or Core.time, 220) then Features.DisableAll() end
     end
 
-    local favourites = {}
-    for _, f in ipairs(Features.list) do
-        if Config.data.pinned[f.id] then favourites[#favourites + 1] = f end
-    end
     W.Section("Favourites", "right-click a toggle's name on any page to pin it here")
     ImGui.PushID("homefav")
     if #favourites == 0 then
         W.Dim("Nothing pinned yet.")
     else
-        for _, f in ipairs(favourites) do UI.DrawFeatureRow(f, true) end
+        for _, f in ipairs(favourites) do DrawFeature(f, true) end
     end
     ImGui.PopID()
 
-    local active = Features.ActiveList()
     if #active > 0 then
         W.Section("Active now", #active .. " on; each one's settings are on its own page")
         ImGui.PushID("homeactive")
+        local shown = 0
         for _, f in ipairs(active) do
-            if not Config.data.pinned[f.id] then UI.DrawFeatureRow(f, true, true) end
+            if not pinned[f.id] then DrawFeature(f, true, true); shown = shown + 1 end
         end
+        -- Pinned toggles are listed under Favourites only; without this line the card would be empty.
+        if shown == 0 then W.Dim("All of them are pinned to Favourites above.") end
         ImGui.PopID()
     end
 
     W.Section("Pages")
     do
-        local list = {}
-        for _, page in ipairs(PAGES) do
-            if page.id ~= "home" then list[#list + 1] = page end
-        end
         local cols, w = W.Columns(3, 210, gap)
         local h = W.LineHeight() * 2 + 18
-        for i, page in ipairs(list) do
+        for i, page in ipairs(HOME_TILES) do
             if (i - 1) % cols ~= 0 then W.SameLine(gap) end
             if W.Tile("pg" .. page.id, ICONS[page.id], page.title, page.blurb, w, h, (i % 2 == 0) and p.accent2 or p.accent) then
                 Config.data.settings.lastPage = page.id
@@ -420,6 +435,7 @@ end
 
 local SIDEBAR_WIDTH = 226
 local navAnim = {}       -- [page id] = 0..1, how far the hover highlight has faded in
+local navCounts = {}     -- [page id] = active toggles, counted once per frame for every sidebar badge
 
 -- Pages that were folded into another one: an old config or bookmark still lands in the right place.
 local MOVED = { inventory = "armory", loot = "armory" }
@@ -467,7 +483,7 @@ local function NavItem(page, selected)
     end
     W.TextAt(tx + glow * 2, y + (h - lh) / 2, (selected or hovered) and p.text or p.dim, page.title)
 
-    local active = Features.CountActive(page.id)
+    local active = navCounts[page.id] or 0
     if page.id == "spawner" then active = active + #E.list end     -- spawned NPCs and vehicles
     if active > 0 then
         local label = tostring(active)
@@ -509,7 +525,15 @@ local function DrawSidebar()
     end
     ImGui.Dummy(0, 7)
 
-    -- Navigation
+    -- Navigation. One pass over the toggles gives every page's badge and the total for the status line.
+    for id in pairs(navCounts) do navCounts[id] = 0 end
+    local totalActive = 0
+    for _, f in ipairs(Features.list) do
+        if f.enabled then
+            totalActive = totalActive + 1
+            if f.page then navCounts[f.page] = (navCounts[f.page] or 0) + 1 end
+        end
+    end
     local current = CurrentPage()
     ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 8, 2)
     for _, group in ipairs(NAV) do
@@ -549,25 +573,26 @@ local function DrawSidebar()
     if availH > blockH + sp then ImGui.Dummy(0, availH - blockH - sp) end
 
     if showQuick then
-    W.Dim("QUICK")
-    local bw = (ImGui.GetContentRegionAvail() - 8) / 2
-    if W.Button("Heal", bw) then Player.Heal() end
-    ImGui.SameLine()
-    if W.Button("No heat", bw) then Player.SetWanted(0) end
-    W.Tooltip("Clear the wanted level.")
-    if W.Button("TP back", bw) then Teleport.Back() end
-    W.Tooltip("Teleport back to where you were before the last teleport.")
-    ImGui.SameLine()
-    if W.Danger("Panic", bw) then Features.DisableAll() end
-    W.Tooltip("Turn every feature off.")
-    ImGui.Dummy(0, 2)
+        W.Dim("QUICK")
+        local bw = (ImGui.GetContentRegionAvail() - 8) / 2
+        -- These call into the game, so they run on the next game update rather than while drawing (Heal and
+        -- SetWanted queue themselves; Teleport.Back is queued here).
+        if W.Button("Heal", bw) then Player.Heal() end
+        ImGui.SameLine()
+        if W.Button("No heat", bw) then Player.SetWanted(0) end
+        W.Tooltip("Clear the wanted level.")
+        if W.Button("TP back", bw) then Core.Defer("teleport back", Teleport.Back) end
+        W.Tooltip("Teleport back to where you were before the last teleport.")
+        ImGui.SameLine()
+        if W.Danger("Panic", bw) then Features.DisableAll() end
+        W.Tooltip("Turn every feature off.")
+        ImGui.Dummy(0, 2)
     end
 
     if Core.InGame() and c.valid then
         Theme.Text(p.text, W.Label("Account", string.format("LVL %d   SC %d", c.level or 0, c.streetCred or 0)))
         Theme.Text(p.accent, W.Label("CashMultiple", Core.FormatMoney(c.money) .. " eddies"))
-        local n = Features.CountActive()
-        local status = W.Label("ClockOutline", string.format("%02d:%02d   %d active", c.hour or 0, c.minute or 0, n))
+        local status = W.Label("ClockOutline", string.format("%02d:%02d   %d active", c.hour or 0, c.minute or 0, totalActive))
         if (c.heat or 0) > 0 then
             Theme.Text(p.danger, status .. "   " .. string.rep("*", c.heat))
         else
@@ -683,21 +708,17 @@ function UI.DrawMain()
         -- Where the window is, for the picture frame that sits beside it.
         Picture.anchor = nil
         if ImGui.GetWindowPos and ImGui.GetWindowSize then
-            local ax, ay = ImGui.GetWindowPos()
-            local aw, ah = ImGui.GetWindowSize()
-            if type(ax) == "number" and type(ay) == "number" and type(aw) == "number" and type(ah) == "number" then
-                Picture.anchor = { x = ax, y = ay, w = aw, h = ah }
-            end
-        end
-
-        -- Window chrome: an accent line along the top edge and HUD-style marks in the corners.
-        if W.hasDrawList and Theme.effects and ImGui.GetWindowPos and ImGui.GetWindowSize then
             local wx, wy = ImGui.GetWindowPos()
             local ww, wh = ImGui.GetWindowSize()
             if type(wx) == "number" and type(wy) == "number" and type(ww) == "number" and type(wh) == "number" then
-                local dl = ImGui.GetWindowDrawList()
-                W.GradientH(dl, wx + 10, wy + 1, wx + ww * 0.6, wy + 3, Theme.U32(p.accent), Theme.U32(p.accent2, 0))
-                W.Brackets(dl, wx + 4, wy + 4, wx + ww - 5, wy + wh - 5, Theme.U32(p.accent, 0.75), 14)
+                Picture.anchor = { x = wx, y = wy, w = ww, h = wh }
+
+                -- Window chrome: an accent line along the top edge and HUD-style marks in the corners.
+                if W.hasDrawList and Theme.effects then
+                    local dl = ImGui.GetWindowDrawList()
+                    W.GradientH(dl, wx + 10, wy + 1, wx + ww * 0.6, wy + 3, Theme.U32(p.accent), Theme.U32(p.accent2, 0))
+                    W.Brackets(dl, wx + 4, wy + 4, wx + ww - 5, wy + wh - 5, Theme.U32(p.accent, 0.75), 14)
+                end
             end
         end
 
@@ -740,13 +761,17 @@ local function Corner(corner, pad)
     ImGui.SetNextWindowPos(x, y, ImGuiCond.Always, px, py)
 end
 
+-- The game's yaw is 0 facing north and grows anticlockwise.
+local COMPASS_POINTS = { "N", "NW", "W", "SW", "S", "SE", "E", "NE" }
+
 function UI.DrawHud()
     local s = Config.data.settings
     if Core.overlayOpen or not Core.InGame() or Core.cache.paused or Core.Paused() then return end
-    local active = s.hud and Features.ActiveList() or {}
+    -- Drawn on every game frame: count instead of building a list, and walk Features.list below.
+    local listed = s.hud and Features.CountActive() > 0
     local c = Core.cache
     local info = s.hudInfo and c.valid and c.pos
-    if #active == 0 and not info then return end
+    if not listed and not info then return end
 
     Theme.Push()
     Corner(s.hudCorner, 18)
@@ -756,9 +781,7 @@ function UI.DrawHud()
         Theme.Text(Theme.current.accent, W.Label("ViewDashboard", "NCM"))
         if info then
             local yaw = (tonumber(c.yaw) or 0) % 360
-            -- The game's yaw is 0 facing north and grows anticlockwise.
-            local points = { "N", "NW", "W", "SW", "S", "SE", "E", "NE" }
-            ImGui.Text(string.format("%02d:%02d   %s", c.hour or 0, c.minute or 0, points[math.floor(yaw / 45 + 0.5) % 8 + 1]))
+            ImGui.Text(string.format("%02d:%02d   %s", c.hour or 0, c.minute or 0, COMPASS_POINTS[math.floor(yaw / 45 + 0.5) % 8 + 1]))
             ImGui.Text(string.format("%.0f, %.0f, %.0f", c.pos.x, c.pos.y, c.pos.z))
             if c.speed then ImGui.Text(string.format("%.0f km/h", c.speed * 3.6)) end
             -- Distance to the tracked quest objective, when it has a marker.
@@ -768,7 +791,11 @@ function UI.DrawHud()
                 ImGui.Text(d >= 1000 and string.format("Quest %.1f km", d / 1000) or string.format("Quest %.0f m", d))
             end
         end
-        for _, f in ipairs(active) do W.Dim("· " .. f.name) end
+        if listed then
+            for _, f in ipairs(Features.list) do
+                if f.enabled then W.Dim("· " .. f.name) end
+            end
+        end
     end
     ImGui.End()
     Theme.Pop()

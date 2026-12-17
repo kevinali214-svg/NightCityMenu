@@ -19,6 +19,7 @@ local Console = {
 }
 
 local MAX_OUTPUT = 300
+local MAX_HISTORY = 6     -- runs remembered; all of them are shown under History
 local MAX_CODE = 8192
 local MAX_SECONDS = 3     -- how long a script may run before it is stopped (where the guard exists)
 local CHECK_EVERY = 1e4   -- instructions between looks at the clock
@@ -32,26 +33,46 @@ local EXAMPLES = {
     { "Count spawned", 'return #spawned() .. " entities spawned by the menu"' },
 }
 
+local written = 0         -- lines ever written; the output view scrolls down when this changes
+
+---True when `s` holds nothing but white space (no copy of a long text every frame, unlike gsub).
+local function blank(s)
+    return not s:find("%S")
+end
+
+---tostring that cannot throw: a game object or a script's table may have a __tostring that errors.
+local function str(v)
+    local ok, s = pcall(tostring, v)
+    return ok and type(s) == "string" and s or "(" .. type(v) .. ")"
+end
+
 local function emit(kind, text)
-    text = tostring(text)
+    text = str(text)
     if #text > 4000 then text = text:sub(1, 4000) .. " ... (cut)" end
+    local out = Console.output
     for line in (text .. "\n"):gmatch("(.-)\r?\n") do
-        table.insert(Console.output, { kind = kind, text = line })
+        out[#out + 1] = { kind = kind, text = line }
+        written = written + 1
     end
-    while #Console.output > MAX_OUTPUT do table.remove(Console.output, 1) end
+    -- Oldest lines go in one pass (a long text adds many lines at once).
+    local extra = #out - MAX_OUTPUT
+    if extra > 0 then
+        for i = 1, MAX_OUTPUT do out[i] = out[i + extra] end
+        for i = #out, MAX_OUTPUT + 1, -1 do out[i] = nil end
+    end
 end
 
 ---Readable text for a returned value.
 local function show(v, depth)
     local t = type(v)
     if t == "string" then return depth and string.format("%q", v) or v end
-    if t ~= "table" then return tostring(v) end
+    if t ~= "table" then return str(v) end
     if depth then return "{...}" end
     local parts, n = {}, 0
     for k, x in pairs(v) do
         n = n + 1
         if n > 25 then parts[#parts + 1] = "..." break end
-        parts[#parts + 1] = tostring(k) .. " = " .. show(x, true)
+        parts[#parts + 1] = str(k) .. " = " .. show(x, true)
     end
     return "{ " .. table.concat(parts, ", ") .. " }"
 end
@@ -73,8 +94,13 @@ local shortcuts = {
     function(record, count, kind)                   -- spawn
         return E.Request(kind == "vehicle" and "vehicle" or "npc", record, record, {}, count or 1)
     end,
-    function() return E.list end,                   -- spawned
-    function(text) Core.Notify(tostring(text), "info") end,   -- notify
+    function()                                      -- spawned
+        -- A copy: a script that changes the list it got must not make the menu lose track of its spawns.
+        local copy = {}
+        for i, s in ipairs(E.list) do copy[i] = s end
+        return copy
+    end,
+    function(text) Core.Notify(str(text), "info") end,        -- notify
 }
 
 ---True when a runaway script can be stopped on this build.
@@ -84,7 +110,7 @@ end
 
 ---Compiles and runs `code`. Returns true when it ran without an error.
 function Console.Execute(code)
-    if type(code) ~= "string" or code:gsub("%s", "") == "" then return false end
+    if type(code) ~= "string" or blank(code) then return false end
     emit("in", "> " .. (code:gsub("\n", "\n  ")))
     if type(loadstring) ~= "function" then
         emit("error", "This Cyber Engine Tweaks build does not allow running code from a mod.")
@@ -103,7 +129,7 @@ function Console.Execute(code)
         local low = string.lower(prefix)
         local spawnable = low == "character" or low == "vehicle"
         if spawnable and not isLuaValue and okRecord and found ~= nil then
-            local kind = string.lower(prefix):find("vehicle", 1, true) and "vehicle" or "npc"
+            local kind = low == "vehicle" and "vehicle" or "npc"
             if E.Request(kind, record, record, {}, 1) then
                 emit("out", "Spawning " .. record .. "  (same as: spawn(\"" .. record .. "\"" .. (kind == "vehicle" and ", 1, \"vehicle\"" or "") .. "))")
                 return true
@@ -117,7 +143,7 @@ function Console.Execute(code)
     local fn, err = loadstring(PRELUDE .. "return " .. code, "=console")
     if not fn then fn, err = loadstring(PRELUDE .. code, "=console") end
     if not fn then
-        emit("error", tostring(err))
+        emit("error", str(err))
         return false
     end
 
@@ -151,7 +177,7 @@ function Console.Execute(code)
 
     local ms = ((os.clock and os.clock() or 0) - started) * 1000
     if not results[1] then
-        emit("error", tostring(results[2]))
+        emit("error", str(results[2]))
         return false
     end
     if n > 1 then
@@ -166,14 +192,17 @@ end
 ---Queues the code for the next game update (never runs while the overlay is being drawn).
 function Console.Run(code)
     code = code or Console.code
-    if type(code) ~= "string" or code:gsub("%s", "") == "" then
+    if type(code) ~= "string" or blank(code) then
         Core.Notify("The Lua console is empty.", "info")
         return
     end
-    if Console.history[1] ~= code then
-        table.insert(Console.history, 1, code)
-        while #Console.history > 15 do table.remove(Console.history) end
+    -- Newest first; running something again moves it to the top instead of listing it twice.
+    local history = Console.history
+    for i = #history, 1, -1 do
+        if history[i] == code then table.remove(history, i) end
     end
+    table.insert(history, 1, code)
+    for i = #history, MAX_HISTORY + 1, -1 do history[i] = nil end
     Core.Defer("Lua console", function()
         local ok = Console.Execute(code)
         Core.Log(ok and "info" or "warn", "Lua console: ran " .. #code .. " characters" .. (ok and "" or " (error)"))
@@ -212,6 +241,10 @@ local function DrawEditor()
     W.Dim("Shortcuts: player()  target()  spawn(record, count)  spawned()  notify(text)  print(...)")
 end
 
+-- Theme colour of each kind of output line (anything else is plain text).
+local KIND_COLOR = { error = "danger", ["in"] = "dim", out = "accent", info = "dim" }
+local scrolledAt = -1     -- `written` when the view was last scrolled down
+
 local function DrawOutput()
     local p = Theme.current
     W.Section("Output", tostring(#Console.output) .. " lines")
@@ -221,19 +254,16 @@ local function DrawOutput()
     end
     ImGui.BeginChild("##luaout", 0, 190, true)
     for _, line in ipairs(Console.output) do
-        local c = p.text
-        if line.kind == "error" then c = p.danger
-        elseif line.kind == "in" then c = p.dim
-        elseif line.kind == "out" then c = p.accent
-        elseif line.kind == "info" then c = p.dim end
+        local c = p[KIND_COLOR[line.kind] or "text"]
         ImGui.PushStyleColor(ImGuiCol.Text, c[1], c[2], c[3], 1)
         ImGui.TextWrapped(line.text)
         ImGui.PopStyleColor(1)
     end
-    -- Keep the newest line in view.
-    if ImGui.SetScrollHereY and Console.scrollTo ~= #Console.output then
+    -- Keep the newest line in view. Counted by lines written, not lines kept: once the output is full
+    -- its length stays the same while new lines keep arriving.
+    if ImGui.SetScrollHereY and scrolledAt ~= written then
         ImGui.SetScrollHereY(1.0)
-        Console.scrollTo = #Console.output
+        scrolledAt = written
     end
     ImGui.EndChild()
 end
@@ -245,14 +275,17 @@ local function DrawSnippets(now)
     local name, changed = ImGui.InputTextWithHint("##snipname", "Name for the code above...", Console.snippetName, 48)
     if changed and type(name) == "string" then Console.snippetName = name end
     ImGui.SameLine()
+    -- Entries are checked for being tables: config.json is a file people can edit by hand.
     local replaces = false
-    for _, s in ipairs(list) do if s.name == Console.snippetName then replaces = true end end
+    for _, s in ipairs(list) do
+        if type(s) == "table" and s.name == Console.snippetName then replaces = true break end
+    end
     local full = #list >= 30 and not replaces
-    local canSave = Console.snippetName ~= "" and Console.code:gsub("%s", "") ~= "" and not full
+    local canSave = Console.snippetName ~= "" and not blank(Console.code) and not full
     W.BeginDisabled(not canSave)
     if W.Button("Save") then
         for i = #list, 1, -1 do
-            if list[i].name == Console.snippetName then table.remove(list, i) end
+            if type(list[i]) ~= "table" or list[i].name == Console.snippetName then table.remove(list, i) end
         end
         table.insert(list, 1, { name = Console.snippetName, code = Console.code })
         Console.snippetName = ""
@@ -291,7 +324,6 @@ local function DrawSnippets(now)
     if #Console.history > 0 then
         W.Dim("History")
         for i, code in ipairs(Console.history) do
-            if i > 6 then break end
             if ImGui.SmallButton(firstLine(code) .. "##hist" .. i) then Console.code = code end
             W.Tooltip(code)
         end

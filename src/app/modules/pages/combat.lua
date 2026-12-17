@@ -26,12 +26,14 @@ local function ActiveWeaponId(player)
 end
 
 local function ApplyWeapon(f, player, itemId, on)
+    local apply = on and f.enabled
+    -- Nothing to put on or take off: skip the item lookup (every equip and unequip of any item asks
+    -- each weapon feature, most of them switched off).
+    if not f._mods and not apply then return end
     local statsId = WeaponStatsId(player, itemId)
     if not statsId then return end
-    local apply = on and f.enabled
     if not f._mods then
         -- Built only when they are about to go on, so they always carry the current slider values.
-        if not apply then return end
         local list = {}
         for _, m in ipairs(f.modifiers()) do
             local mod = Core.StatModifier(m[1], m[2], m[3])
@@ -100,6 +102,9 @@ WeaponFeature({
     end,
 })
 
+-- The ammo types the top-up toggle and the ammo buttons fill.
+local AMMO = { "Ammo.HandgunAmmo", "Ammo.RifleAmmo", "Ammo.ShotgunAmmo", "Ammo.SniperRifleAmmo" }
+
 Features.Define({
     id = "autoammo", page = "combat", group = "Weapons",
     name = "Auto ammo top-up",
@@ -107,7 +112,7 @@ Features.Define({
     tick = 5,
     update = function(player)
         local ts = Game.GetTransactionSystem()
-        for _, name in ipairs({ "Ammo.HandgunAmmo", "Ammo.RifleAmmo", "Ammo.ShotgunAmmo", "Ammo.SniperRifleAmmo" }) do
+        for _, name in ipairs(AMMO) do
             pcall(function()
                 local item = ItemID.FromTDBID(TweakDBID.new(name))
                 local have = ts:GetItemQuantity(player, item)
@@ -199,7 +204,7 @@ function Combat.ApplyEffect(targetId)
     local player = Core.Player()
     if not (f and f.enabled and player) then return end
     local ok, err = pcall(function()
-        local target = Game.FindEntityByID(targetId)
+        local target = E.Resolve(targetId)
         if target == nil then return end
         local effect = Combat.CurrentEffect()
         if effect.attack then
@@ -237,12 +242,16 @@ local bulletfx = Features.Define({
         Player.InstallDamageHook()
         Player.onPlayerHit = function(hitEvent, target)
             local f = Features.byId.bulletfx
-            if not (f and f.enabled) then return end
+            if not (f and f.enabled) or target == nil then return end
             if Core.time - fx.last < fx.interval then return end
-            if not IsBullet(hitEvent.attackData:GetAttackType()) then return end
-            fx.last = Core.time
-            local id = target:GetEntityID()
-            Core.Defer("bullet effect", function() Combat.ApplyEffect(id) end)
+            -- Protected here: the damage hook calls this unprotected, and an error would also skip the
+            -- hit listeners that come after it (hit markers, damage numbers).
+            pcall(function()
+                if not IsBullet(hitEvent.attackData:GetAttackType()) then return end
+                local id = target:GetEntityID()
+                fx.last = Core.time
+                Core.Defer("bullet effect", function() Combat.ApplyEffect(id) end)
+            end)
         end
     end,
     enable = function() fx.failed, fx.last = 0, -math.huge end,
@@ -292,12 +301,10 @@ local dmg = Features.Define({
 dmg.draw = function()
     ImGui.SetNextItemWidth(260)
     local v, used = ImGui.SliderInt("Multiplier##dmg", Config.data.values.damageMultiplier, 2, 100, "x%d")
-    if used then Config.data.values.damageMultiplier = v; Config.Touch() end
+    if used and type(v) == "number" then Config.data.values.damageMultiplier = v; Config.Touch() end
 end
 
 -- Ammo top-up action ---------------------------------------------------------------------------------
-
-local AMMO = { "Ammo.HandgunAmmo", "Ammo.RifleAmmo", "Ammo.ShotgunAmmo", "Ammo.SniperRifleAmmo" }
 
 function Combat.GiveAmmo(amount)
     Core.WithPlayer("Ammo", function(player)
@@ -331,7 +338,9 @@ local killaura = Features.Define({
     tick = 0.5,
     update = function()
         for _, npc in ipairs(E.NPCsAround(AuraRadius(), 20)) do
-            if E.IsHostile(npc) then pcall(E.Kill, npc) end
+            -- Bodies keep their hostile attitude: without the check they were killed again every tick.
+            local ok, dead = pcall(function() return npc:IsDead() == true end)
+            if not (ok and dead) and E.IsHostile(npc) then pcall(E.Kill, npc) end
         end
     end,
 })
@@ -409,7 +418,6 @@ Combat.POWERS = {
     { id = "burn", label = "Burn", fn = StatusPower("BaseStatusEffect.Burning") },
     { id = "kill", label = "Kill", fn = function(target) E.Kill(target) end },
 }
-Combat.powerCount = 0
 
 ---Uses a power on the NPC (or, for Blast, vehicle) under the crosshair. Runs on the next game update.
 function Combat.Power(id)
@@ -434,8 +442,6 @@ function Combat.Power(id)
             Core.Notify(power.label .. " does not work in this game version.", "error")
         elseif result == "too close" then
             Core.Notify("Too close for a blast: step back at least 5 m.", "warn")
-        else
-            Combat.powerCount = Combat.powerCount + 1
         end
     end)
 end

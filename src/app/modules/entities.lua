@@ -108,10 +108,12 @@ end
 ---The walkable ground under (or just below) a point, or nil when the game cannot find any there.
 ---NPCs only stand and move on walkable ground; put anywhere else (past the edge of a stairway or
 ---catwalk, for example) they hang in the air and do nothing.
+-- The lookup lives on the navigation system; older game versions had it on the AI navigation system.
+local NAV_GETTERS = { "GetNavigationSystem", "GetAINavigationSystem" }
+
 local function GroundAt(pos, reference)
-    -- The lookup lives on the navigation system; older game versions had it on the AI navigation system.
     local ok, point = false, "no navigation system"
-    for _, getter in ipairs({ "GetNavigationSystem", "GetAINavigationSystem" }) do
+    for _, getter in ipairs(NAV_GETTERS) do
         ok, point = pcall(function()
             local probe = Vector4.new(pos.x, pos.y, pos.z + 1.0, 1)
             return Game[getter]():GetNearestNavmeshPointBelowOnlyHumanNavmesh(probe, 1.0, 5)
@@ -187,9 +189,12 @@ local function CreateNow(req)
 
     local spec = DynamicEntitySpec.new()
     spec.recordID = TweakDBID.new(req.record)
-    spec.tags = { TAG, TAG_KIND[req.kind] }
     -- Squad members carry their own tag, so a reloaded menu still knows who is in the squad.
-    if req.kind == "npc" and req.opts.mode == "companion" then spec.tags = { TAG, TAG_KIND[req.kind], TAG_SQUAD } end
+    if req.kind == "npc" and req.opts.mode == "companion" then
+        spec.tags = { TAG, TAG_KIND[req.kind], TAG_SQUAD }
+    else
+        spec.tags = { TAG, TAG_KIND[req.kind] }
+    end
     spec.persistState = false       -- gone after a save load: nothing of ours ends up in save files
     spec.persistSpawn = false
     spec.alwaysSpawned = false      -- streams out with distance like any other entity
@@ -522,15 +527,23 @@ local function PlayerVehicleKey()
     return ok and key or nil
 end
 
-local function Forget(entry)
+local function Tracked(entry)
     for i, e in ipairs(E.list) do
-        if e == entry then table.remove(E.list, i) break end
+        if e == entry then return i end
     end
+    return nil
+end
+
+local function Forget(entry)
+    local i = Tracked(entry)
+    if i then table.remove(E.list, i) end
     E.frozen[entry.key], E.godded[entry.key] = nil, nil
 end
 
----Removes one of our spawns from the world.
+---Removes one of our spawns from the world. An entry that is no longer tracked (despawned twice from
+---a double click, timed out or removed by the game meanwhile) is left alone and gives false.
 function E.Despawn(entry, quiet)
+    if not Tracked(entry) then return false end
     if entry.kind == "vehicle" and entry.key == PlayerVehicleKey() then
         if not quiet then Core.Notify("Get out of the vehicle before despawning it.", "warn") end
         return false
@@ -677,7 +690,12 @@ local function ReportFailures()
     failures.count = 0
 end
 
+local lastCheck = nil
+
 local function CheckTracked()
+    -- The time since the last check, to hold back a pending spawn's clock while the game is paused.
+    local step = lastCheck and (Core.time - lastCheck) or 0
+    lastCheck = Core.time
     if #E.list == 0 then return end
     local sys = System()
     local paused = Paused()
@@ -688,7 +706,7 @@ local function CheckTracked()
             if ent then
                 OnAppeared(e, ent)
             elseif paused then
-                e.born = e.born + 0.25      -- nothing appears while the game is paused: do not count that time
+                e.born = e.born + step      -- nothing appears while the game is paused: do not count that time
             elseif Core.time - e.born > SPAWN_TIMEOUT then
                 if sys then pcall(function() sys:DeleteEntity(e.id) end) end
                 table.remove(E.list, i)
@@ -780,8 +798,8 @@ end
 ---A save was loaded: our spawns do not persist, so start clean and pick up anything still tagged as
 ---ours (that happens after a hot reload of the menu, when the world itself was not reloaded).
 function E.OnSession()
-    E.Unload()      -- whatever is still frozen or invulnerable from before is released, not just forgotten
-    E.list, E.queue, E.frozen, E.godded = {}, {}, {}, {}
+    E.Unload()      -- whatever is still frozen or invulnerable from before is released, not just forgotten (empties the queue too)
+    E.list = {}
     E.stats.spawned, E.stats.failed, E.stats.despawned = 0, 0, 0
     local sys = System()
     if not sys then return end

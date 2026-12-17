@@ -23,7 +23,10 @@ for i = 1, GRAPH_N do graph[i] = 0 end
 local stats = { fps = 0, ms = 0, low1 = 0, min = 0, max = 0 }
 local acc = { t = 0, n = 0, graphT = 0, statT = 0 }
 
-local bench = nil                      -- running benchmark: { left, label, sum, n, frames = {} }
+local bench = nil                      -- running benchmark: { left, label, sum, n, frames = {}, settings }
+local sorted = {}                      -- reused for the twice-a-second sort, so it makes no garbage
+
+local function SlowestFirst(x, y) return x > y end
 
 ---"1% low": the frame rate of the slowest hundredth of the frames, averaged. The overlay and the
 ---benchmark both use this, so their numbers mean the same thing. `slowestFirst` is sorted, longest first.
@@ -58,9 +61,8 @@ function Graphics.Update(dt)
         stats.ms = 1000 * acc.t / acc.n
         acc.t, acc.n, acc.statT = 0, 0, 0
 
-        local sorted = {}
         for i = 1, count do sorted[i] = times[i] end
-        table.sort(sorted, function(x, y) return x > y end)            -- slowest first
+        table.sort(sorted, SlowestFirst)
         stats.low1 = LowOnePercent(sorted)
         stats.min = sorted[1] and 1 / sorted[1] or 0
         stats.max = sorted[#sorted] and 1 / sorted[#sorted] or 0
@@ -195,7 +197,33 @@ local function SaveUserSettings()
     return pcall(function() GetSingleton("inkMenuScenario"):GetSystemRequestsHandler():RequestSaveUserSettings() end)
 end
 
+-- The page shows about 45 settings and each one is several calls into the game, so what is shown is
+-- read at most twice a second, and again at once after anything here has changed a setting.
+local SHOWN_SECONDS = 0.5
+local shown, shownAt = {}, -math.huge
+
+local function Refresh() shownAt = -math.huge end
+
+---The setting as last read for the page, and its option texts for a list.
+local function Shown(r)
+    local now = os.clock()
+    if now - shownAt > SHOWN_SECONDS or now < shownAt then shown, shownAt = {}, now end
+    local key = r[1] .. r[2]
+    local e = shown[key]
+    if not e then
+        local cur = Read(r[1], r[2])
+        e = { cur = cur }
+        if cur and cur.kind == "list" then
+            e.labels = {}
+            for i, o in ipairs(cur.options) do e.labels[i] = Pretty(o) end
+        end
+        shown[key] = e
+    end
+    return e.cur, e.labels
+end
+
 function Graphics.Apply(silent)
+    Refresh()
     return Core.Try("Apply graphics", function()
         local ss = Settings()
         ss:ConfirmChanges()
@@ -219,6 +247,7 @@ function Graphics.Apply(silent)
 end
 
 function Graphics.Discard()
+    Refresh()
     Core.Try("Discard graphics", function()
         Settings():RejectChanges()
         Core.Notify("Pending graphics changes discarded.", "info")
@@ -384,12 +413,15 @@ function Graphics.ApplyPreset(id)
                 return
             end
         end
-        if not Config.data.values.graphicsUndo then
+        if type(Config.data.values.graphicsUndo) ~= "table" then
             Config.data.values.graphicsUndo = Snapshot()   -- keep the very first snapshot (your own settings)
         end
         local skipped, changed = {}, {}
         for _, v in ipairs(PresetValues(id)) do
-            local ok, info = Write(v[1], v[2], v[3])
+            -- One setting the game refuses is skipped like a missing one; it must not stop the rest
+            -- half way, with the snapshot already taken and nothing confirmed.
+            local called, ok, info = pcall(Write, v[1], v[2], v[3])
+            if not called then ok, info = false, ok end      -- ok holds the error text here
             if not ok then
                 table.insert(skipped, v[2] .. " (" .. tostring(info) .. ")")
             elseif info then
@@ -411,7 +443,7 @@ end
 
 function Graphics.Undo()
     local snap = Config.data.values.graphicsUndo
-    if not snap then Core.Notify("Nothing to undo.", "warn") return end
+    if type(snap) ~= "table" then Core.Notify("Nothing to undo.", "warn") return end
     Core.Try("Undo graphics", function()
         local failed = {}
         for _, v in ipairs(snap) do
@@ -490,12 +522,12 @@ function Graphics.FinishBenchmark()
     local b = bench
     bench = nil
     if not b or b.n == 0 then return end
-    table.sort(b.frames, function(x, y) return x > y end)          -- slowest first
+    table.sort(b.frames, SlowestFirst)
     local result = {
         label = b.label, settings = b.settings, time = os.date("%H:%M"),
         avg = b.n / b.sum, low1 = LowOnePercent(b.frames),
     }
-    Config.data.values.benchmarks = Config.data.values.benchmarks or {}
+    if type(Config.data.values.benchmarks) ~= "table" then Config.data.values.benchmarks = {} end
     table.insert(Config.data.values.benchmarks, result)
     while #Config.data.values.benchmarks > 12 do table.remove(Config.data.values.benchmarks, 1) end
     Config.Touch()
@@ -515,11 +547,22 @@ Features.Define({
 
 local CORNERS = { "Top left", "Top right", "Bottom left", "Bottom right" }
 
+local GOOD, CLOSE, BAD = { 0.35, 0.95, 0.45, 1 }, { 1, 0.8, 0.2, 1 }, { 1, 0.3, 0.3, 1 }
+
+-- The fps settings have no defaults in config.lua, so a hand-edited config.json is not cleaned up for
+-- them: read them as numbers here, or a stray string would break the counter on every frame.
+local function Target() return tonumber(Config.data.values.fpsTarget) or 60 end
+local function Corner()
+    local c = tonumber(Config.data.values.fpsCorner)
+    return c and Core.Clamp(math.floor(c), 0, #CORNERS - 1) or 1
+end
+
 local function FpsColor(fps)
-    local target = Config.data.values.fpsTarget or 60
-    if fps >= target then return { 0.35, 0.95, 0.45, 1 } end
-    if fps >= target * 0.75 then return { 1, 0.8, 0.2, 1 } end
-    return { 1, 0.3, 0.3, 1 }
+    fps = tonumber(fps) or 0
+    local target = Target()
+    if fps >= target then return GOOD end
+    if fps >= target * 0.75 then return CLOSE end
+    return BAD
 end
 
 local fgCache = { t = -10, on = false }
@@ -530,7 +573,7 @@ function Graphics.DrawOverlay()
     if Core.time - fgCache.t > 2 then fgCache.t, fgCache.on = Core.time, FrameGenOn() end
 
     local sw, sh = GetDisplayResolution()
-    local corner = v.fpsCorner or 1
+    local corner = Corner()
     local pad = 14
     local x = (corner == 1 or corner == 3) and (sw - pad) or pad
     local y = (corner >= 2) and (sh - pad) or pad
@@ -579,8 +622,14 @@ local saveQueued = false
 ---drawn: changing render settings in the middle of a frame has crashed graphics drivers.
 local function Change(r, value)
     Core.Defer(r[3], function()
-        local ok, info = pcall(Write, r[1], r[2], value)
-        if not ok or info == nil then return end
+        Refresh()
+        local called, ok, changed = pcall(Write, r[1], r[2], value)
+        if not (called and ok) then
+            -- Write's second result (or pcall's error) says why.
+            Core.Notify(r[3] .. ": " .. tostring(called and changed or ok), "warn")
+            return
+        end
+        if not changed then return end
         if Config.data.values.graphicsPreset then Config.data.values.graphicsPreset = nil; Config.Touch() end
         -- Settings that take effect at once still have to reach the game's settings file.
         if not saveQueued then
@@ -594,7 +643,7 @@ local function Change(r, value)
 end
 
 local function DrawRow(r)
-    local cur = Read(r[1], r[2])
+    local cur, labels = Shown(r)
     if not cur then return end
     ImGui.PushID(r[1] .. r[2])
     ImGui.AlignTextToFramePadding()
@@ -614,8 +663,6 @@ local function DrawRow(r)
         local v, pressed = W.Switch(r[2], cur.value == true)
         if pressed then Change(r, v) end
     elseif cur.kind == "list" then
-        local labels = {}
-        for i, o in ipairs(cur.options) do labels[i] = Pretty(o) end
         local idx, changed = ImGui.Combo("##v", cur.index, labels, #labels)
         if changed and type(idx) == "number" then Change(r, idx) end
     elseif cur.kind == "int" then
@@ -643,7 +690,7 @@ local function DrawPresets(now)
         W.Wrapped(p.blurb)
     end
     W.Help("A preset only changes settings your PC offers, and skips the rest. Your own settings are saved first, so Undo brings them back. Texture quality changes need a game restart.")
-    local hasUndo = Config.data.values.graphicsUndo ~= nil
+    local hasUndo = type(Config.data.values.graphicsUndo) == "table"
     W.BeginDisabled(not hasUndo)
     if W.Confirm("gfxundo", "Undo: restore my original settings", now, 360) then Core.Defer("Undo graphics", Graphics.Undo) end
     W.EndDisabled()
@@ -656,11 +703,11 @@ local function DrawFpsSettings()
     local v = Config.data.values
     ImGui.Indent(48)
     ImGui.SetNextItemWidth(140)
-    local c, ch = ImGui.Combo("Position##fps", v.fpsCorner or 1, CORNERS, #CORNERS)
+    local c, ch = ImGui.Combo("Position##fps", Corner(), CORNERS, #CORNERS)
     if ch then v.fpsCorner = c; Config.Touch() end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(120)
-    local t, used = ImGui.SliderInt("Target FPS##fps", v.fpsTarget or 60, 30, 200)
+    local t, used = ImGui.SliderInt("Target FPS##fps", Target(), 30, 200)
     if used then v.fpsTarget = t; Config.Touch() end
     W.Help("The counter turns green at or above this, yellow a bit below, red well below.")
     local compact, p1 = ImGui.Checkbox("Compact##fps", v.fpsCompact == true)
@@ -682,11 +729,12 @@ local function DrawBenchmark()
         local typed, edited = ImGui.InputTextWithHint("##benchname", "Label (e.g. 'before preset')", benchName, 48)
         if edited and type(typed) == "string" then benchName = typed end
         ImGui.SameLine()
-        if W.Primary("Run 20 s benchmark") then Graphics.StartBenchmark() end
+        if W.Primary("Run " .. BENCH_SECONDS .. " s benchmark") then Graphics.StartBenchmark() end
         W.Dim("Stand in the same busy spot each time (e.g. a crowded street) for a fair comparison.")
     end
 
-    local list = Config.data.values.benchmarks or {}
+    local list = Config.data.values.benchmarks
+    if type(list) ~= "table" then list = {} end
     if #list > 0 and ImGui.BeginTable and ImGui.BeginTable("##bench", 5, ImGuiTableFlags.RowBg + ImGuiTableFlags.BordersInnerH) then
         local stretch = ImGuiTableColumnFlags.WidthStretch or 0
         ImGui.TableSetupColumn("Run", stretch, 1.4); ImGui.TableSetupColumn("Avg FPS", stretch, 0.9); ImGui.TableSetupColumn("1% low", stretch, 0.9)
@@ -694,20 +742,23 @@ local function DrawBenchmark()
         ImGui.TableHeadersRow()
         for i = #list, 1, -1 do
             local r = list[i]
-            ImGui.TableNextRow()
-            ImGui.TableNextColumn(); ImGui.Text(tostring(r.label))
-            ImGui.TableNextColumn(); local c = FpsColor(r.avg); ImGui.TextColored(c[1], c[2], c[3], 1, string.format("%.0f", r.avg))
-            ImGui.TableNextColumn(); local l = FpsColor(r.low1); ImGui.TextColored(l[1], l[2], l[3], 1, string.format("%.0f", r.low1))
-            ImGui.TableNextColumn(); W.Dim(tostring(r.settings or ""))
-            ImGui.TableNextColumn(); W.Dim(tostring(r.time or ""))
+            -- A damaged entry in config.json is left out instead of breaking the table.
+            if type(r) == "table" and type(r.avg) == "number" and type(r.low1) == "number" then
+                ImGui.TableNextRow()
+                ImGui.TableNextColumn(); ImGui.Text(tostring(r.label))
+                ImGui.TableNextColumn(); local c = FpsColor(r.avg); ImGui.TextColored(c[1], c[2], c[3], 1, string.format("%.0f", r.avg))
+                ImGui.TableNextColumn(); local l = FpsColor(r.low1); ImGui.TextColored(l[1], l[2], l[3], 1, string.format("%.0f", r.low1))
+                ImGui.TableNextColumn(); W.Dim(tostring(r.settings or ""))
+                ImGui.TableNextColumn(); W.Dim(tostring(r.time or ""))
+            end
         end
         ImGui.EndTable()
         if ImGui.SmallButton("Clear results") then Config.data.values.benchmarks = {}; Config.Touch() end
     end
 end
 
-local function DrawPendingBar()
-    if not Pending() then return end
+local function DrawPendingBar(pending)
+    if not pending then return end
     local p = Theme.current
     Theme.Text(p.accent, "You have unapplied graphics changes.")
     ImGui.SameLine()
@@ -724,8 +775,9 @@ function Graphics.Draw(now)
     W.Dim(string.format("%.1f ms   1%% low %.0f   (game frames; Frame Generation shows more)", stats.ms, stats.low1))
 
     DrawFpsSettings()
+    local pending = Pending()
     ImGui.PushID("top")
-    DrawPendingBar()
+    DrawPendingBar(pending)
     ImGui.PopID()
     DrawPresets(now)
     DrawBenchmark()
@@ -744,23 +796,23 @@ function Graphics.Draw(now)
         end
     end
     ImGui.PushID("bottom")
-    DrawPendingBar()
+    DrawPendingBar(pending)
     ImGui.PopID()
 end
 
----Writes every available option list to graphics_options.json (for tuning presets to this game version).
 ---Logged at every session start: shows whether frame generation survived the restart.
 function Graphics.LogState()
     Core.Log("info", "Graphics: " .. SettingsSummary() .. "; " .. FrameGenState())
 end
 
+---Writes every available option list to graphics_options.json (for tuning presets to this game version).
 function Graphics.DumpOptions()
     local out = {}
     for _, s in ipairs(SECTIONS) do
         for _, r in ipairs(s.rows) do
             local cur = Read(r[1], r[2])
             if cur then
-                out[#out + 1] = { group = r[1], name = r[2], kind = cur.kind, value = cur.kind == "list" and cur.value or cur.value,
+                out[#out + 1] = { group = r[1], name = r[2], kind = cur.kind, value = cur.value,
                                   options = cur.options, min = cur.min, max = cur.max }
             end
         end

@@ -11,18 +11,25 @@ local W = require("modules/widgets")
 local E = require("modules/entities")
 
 local Peds = {
-    target = nil,     -- { id, key, label }
+    target = nil,     -- { id, label }
     info = nil,       -- details of the locked target, refreshed a few times per second
-    looking = nil,    -- { id, key, label, npc } of whatever is under the crosshair
+    looking = nil,    -- { id, label } of whatever is under the crosshair
 }
 
 -- Target -----------------------------------------------------------------------------------------------
 
+---The name shown for an entity, and its record (the record's short name stands in for a missing name).
+local function NameOf(ent)
+    local record = ""
+    pcall(function() record = tostring(ent:GetRecordID().value or "") end)
+    local name = Core.DisplayName(ent)
+    if not name then name = record ~= "" and (record:gsub("^[%w_]+%.", "")) or "?" end
+    return name, record
+end
+
 local function Describe(ent)
     local d = { npc = E.IsNPC(ent), vehicle = E.IsVehicle(ent), name = "?", record = "", health = nil, distance = nil, attitude = "" }
-    pcall(function() d.record = tostring(ent:GetRecordID().value or "") end)
-    d.name = Core.DisplayName(ent) or "?"
-    if d.name == "?" and d.record ~= "" then d.name = (d.record:gsub("^[%w_]+%.", "")) end
+    d.name, d.record = NameOf(ent)
     pcall(function()
         d.health = Game.GetStatPoolsSystem():GetStatPoolValue(ent:GetEntityID(), gamedataStatPoolType.Health, true)
     end)
@@ -43,7 +50,7 @@ local function Describe(ent)
 end
 
 function Peds.Lock(id, label)
-    Peds.target = { id = id, key = E.Key(id), label = label or "target" }
+    Peds.target = { id = id, label = label or "target" }
     Peds.info = nil
     Core.timers.peds = nil      -- read the new target straight away instead of showing "not in the world"
 end
@@ -52,17 +59,27 @@ function Peds.Unlock()
     Peds.target, Peds.info = nil, nil
 end
 
+-- A target from the last save is stale: the game hands its ID out again, and an action would hit
+-- whatever has it now. The entities module forgets frozen / invulnerable marks at the same moment.
+Core.OnSessionStart(function()
+    Peds.Unlock()
+    Peds.looking = nil
+end)
+
 ---Locks whatever is under the crosshair (hotkey and button).
 function Peds.LockLookedAt()
     local ent = E.LookedAt()
     if not ent then Core.Notify("Nothing targetable under the crosshair.", "info") return false end
-    local d = Describe(ent)
-    Peds.Lock(ent:GetEntityID(), d.name)
-    Core.Notify("Target: " .. d.name, "info")
+    local ok, id = pcall(function() return ent:GetEntityID() end)
+    if not ok or not id then return false end
+    local name = NameOf(ent)
+    Peds.Lock(id, name)
+    Core.Notify("Target: " .. name, "info")
     return true
 end
 
 ---Refreshes what is under the crosshair and the locked target's details. A few times per second.
+---Only the locked target is read in full; the one under the crosshair needs just its name.
 function Peds.Update()
     -- Only needed while the page can be seen.
     if not Core.overlayOpen or Config.data.settings.lastPage ~= "peds" then return end
@@ -72,8 +89,7 @@ function Peds.Update()
         if ent then
             local ok, id = pcall(function() return ent:GetEntityID() end)
             if ok and id then
-                local d = Describe(ent)
-                Peds.looking = { id = id, key = E.Key(id), label = d.name, npc = d.npc }
+                Peds.looking = { id = id, label = (NameOf(ent)) }
             end
         end
         if Peds.target then
@@ -104,23 +120,17 @@ end
 ---Runs fn(npc) on every NPC within the chosen radius, on the next update.
 function Peds.DoNearby(label, fn, filter)
     Core.Defer(label, function()
-        local radius = Core.Clamp(tonumber(Config.data.values.pedRadius) or 15, 3, 60)
+        local radius = Core.Clamp(math.floor(tonumber(Config.data.values.pedRadius) or 15), 3, 60)
         local n = 0
         for _, npc in ipairs(E.NPCsAround(radius, 40)) do
             if not filter or filter(npc) then
-                if pcall(fn, npc) then n = n + 1 end
+                -- Counted like Peds.Do: an action that answers false did not happen.
+                local ok, done = pcall(fn, npc)
+                if ok and done ~= false then n = n + 1 end
             end
         end
         Core.Notify(string.format("%s: %d NPC(s) within %d m", label, n, radius), n > 0 and "ok" or "info")
     end)
-end
-
-local function IsHostile(npc)
-    local ok, hostile = pcall(function()
-        local a = npc:GetAttitudeAgent():GetAttitudeTowards(Core.Player():GetAttitudeAgent())
-        return string.find(string.lower(tostring(a.value)), "hostile", 1, true) ~= nil
-    end)
-    return ok and hostile
 end
 
 function Peds.KillTarget() Peds.Do("Killed", E.Kill, "npc") end
@@ -136,10 +146,28 @@ function Peds.BringSpawned()
         for _, e in ipairs(E.list) do
             if e.kind == "npc" then
                 local npc = E.Resolve(e.id)
-                if npc and pcall(E.BringToPlayer, npc) then n = n + 1 end
+                if npc then
+                    local ok, done = pcall(E.BringToPlayer, npc)
+                    if ok and done ~= false then n = n + 1 end
+                end
             end
         end
         Core.Notify(string.format("Brought %d spawned NPC(s) to you.", n), n > 0 and "ok" or "info")
+    end)
+end
+
+---Despawns the locked target on the next update, if it is one the menu spawned.
+local function DespawnTarget()
+    local target = Peds.target
+    if not target then return end
+    Core.Defer("Despawn", function()
+        local ent = E.Resolve(target.id)
+        local entry = ent and E.EntryFor(ent)
+        if not entry then Core.Notify(target.label .. " is gone or too far away.", "warn") return end
+        if E.Despawn(entry) then
+            Core.Notify("Despawned " .. tostring(entry.label), "info")
+            if Peds.target == target then Peds.Unlock() end
+        end
     end)
 end
 
@@ -155,7 +183,7 @@ local function Row(buttons, width)
     end
 end
 
-local function DrawTarget(now)
+local function DrawTarget()
     local p = Theme.current
     W.Section("Target")
     local look = Peds.looking
@@ -170,15 +198,15 @@ local function DrawTarget(now)
     local t, d = Peds.target, Peds.info
     if not t then
         W.Dim("No target locked.")
-        return false
+        return nil
     end
     ImGui.Dummy(0, 2)
     Theme.Text(p.accent, "Locked: " .. t.label)
     ImGui.SameLine()
-    if ImGui.SmallButton("Unlock") then Peds.Unlock() return false end
+    if ImGui.SmallButton("Unlock") then Peds.Unlock() return nil end
     if not d then
         Theme.Text(p.danger, "Not in the world right now (dead and removed, despawned, or too far away).")
-        return false
+        return nil
     end
     local bits = {}
     if d.distance then bits[#bits + 1] = string.format("%.0f m", d.distance) end
@@ -189,7 +217,7 @@ local function DrawTarget(now)
     if d.invulnerable then bits[#bits + 1] = "invulnerable" end
     W.Dim(table.concat(bits, "  |  "))
     if d.record ~= "" then W.Dim(d.record) end
-    return true, d
+    return d
 end
 
 local function DrawNpcActions(d, now)
@@ -211,12 +239,12 @@ local function DrawNpcActions(d, now)
         { "Follow me", function() Peds.Do("Following you", E.FollowPlayer, "npc") end },
         { "Hold 30 s", function() Peds.Do("Holding position", function(n) return E.HoldPosition(n, 30) end, "npc") end },
         { "Go to them", function()
-            local info = Peds.info
-            if not info then return end
             Peds.Do("Teleported to", function(n)
                 local pos = n:GetWorldPosition()
+                -- Required here: the teleport page is not needed until this is pressed. No label, so the
+                -- toast is the one naming the target, not a second "Teleported: target".
                 local Teleport = require("modules/pages/teleport")
-                Teleport.To({ x = pos.x + 1, y = pos.y + 1, z = pos.z + 0.3, yaw = Core.cache.yaw }, "target")
+                return Teleport.To({ x = pos.x + 1, y = pos.y + 1, z = pos.z + 0.3, yaw = Core.cache.yaw })
             end)
         end, tip = "Teleports you next to them." },
     }, 104)
@@ -232,13 +260,7 @@ local function DrawNpcActions(d, now)
     if W.Confirm("killtarget", "Kill", now, 104) then Peds.KillTarget() end
     if d.ours then
         ImGui.SameLine()
-        if W.Confirm("despawntarget", "Despawn", now, 104) then
-            Core.Defer("Despawn", function()
-                local ent = Peds.target and E.Resolve(Peds.target.id)
-                local entry = ent and E.EntryFor(ent)
-                if entry and E.Despawn(entry) then Core.Notify("Despawned " .. tostring(entry.label), "info") Peds.Unlock() end
-            end)
-        end
+        if W.Confirm("despawntarget", "Despawn", now, 104) then DespawnTarget() end
     end
 end
 
@@ -254,13 +276,7 @@ local function DrawVehicleActions(d, now)
     }, 120)
     if d.ours then
         ImGui.SameLine()
-        if W.Confirm("despawnveh", "Despawn", now, 104) then
-            Core.Defer("Despawn", function()
-                local ent = Peds.target and E.Resolve(Peds.target.id)
-                local entry = ent and E.EntryFor(ent)
-                if entry and E.Despawn(entry) then Core.Notify("Despawned " .. tostring(entry.label), "info") Peds.Unlock() end
-            end)
-        end
+        if W.Confirm("despawnveh", "Despawn", now, 104) then DespawnTarget() end
     end
 end
 
@@ -274,10 +290,10 @@ local function DrawNearby(now)
         { "Freeze", function() Peds.DoNearby("Frozen", function(n) E.SetFrozen(n, true) end) end },
         { "Unfreeze", function() Peds.DoNearby("Unfrozen", function(n) E.SetFrozen(n, false) end) end },
         { "Make friendly", function() Peds.DoNearby("Made friendly", function(n) E.SetAttitude(n, "friendly") end) end },
-        { "Calm hostiles", function() Peds.DoNearby("Calmed", function(n) E.SetAttitude(n, "neutral") end, IsHostile) end,
+        { "Calm hostiles", function() Peds.DoNearby("Calmed", function(n) E.SetAttitude(n, "neutral") end, E.IsHostile) end,
           tip = "Only NPCs that are hostile to you become neutral." },
     }, 112)
-    if W.Confirm("killhostiles", "Kill hostiles", now, 112) then Peds.DoNearby("Killed", E.Kill, IsHostile) end
+    if W.Confirm("killhostiles", "Kill hostiles", now, 112) then Peds.DoNearby("Killed", E.Kill, E.IsHostile) end
     ImGui.SameLine()
     if W.Button("Bring my spawns", 130) then Peds.BringSpawned() end
     W.Tooltip("Teleports every NPC spawned by this menu to you.")
@@ -290,8 +306,8 @@ function Peds.Draw(now)
         W.Dim("Load a save to control NPCs.")
         return
     end
-    local has, d = DrawTarget(now)
-    if has and d then
+    local d = DrawTarget()
+    if d then
         if d.npc then DrawNpcActions(d, now)
         elseif d.vehicle then DrawVehicleActions(d, now) end
     end

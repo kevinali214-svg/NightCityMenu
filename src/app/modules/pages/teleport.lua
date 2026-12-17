@@ -6,16 +6,12 @@ local Core = require("modules/core")
 local Config = require("modules/config")
 local Theme = require("modules/theme")
 local W = require("modules/widgets")
+local Entities = require("modules/entities")
 
 local Teleport = {}
 local history = {}           -- positions before each teleport (for "Back")
 local MAX_HISTORY = 25
 local ui = { name = "", coords = { 0, 0, 0 }, renaming = nil, renameText = "", filter = "" }
-
--- "Back" must never lead to a place from a different save.
-Core.OnSessionStart(function()
-    for i = #history, 1, -1 do history[i] = nil end
-end)
 
 local function Here(player)
     local p = player:GetWorldPosition()
@@ -25,14 +21,16 @@ end
 ---Teleports the player (or the vehicle they are driving) to pos.
 function Teleport.To(pos, label, skipHistory)
     return Core.WithPlayer("Teleport", function(player)
-        if not skipHistory then
-            table.insert(history, Here(player))
-            if #history > MAX_HISTORY then table.remove(history, 1) end
-        end
+        local before = not skipHistory and Here(player) or nil
         local target = player
         local vehicle = player:GetMountedVehicle()
         if vehicle then target = vehicle end
         Game.GetTeleportationFacility():Teleport(target, Vector4.new(pos.x, pos.y, pos.z, 1), EulerAngles.new(0, 0, pos.yaw or 0))
+        -- Remembered only once the teleport went through, so "Back" never leads to where you already are.
+        if before then
+            table.insert(history, before)
+            if #history > MAX_HISTORY then table.remove(history, 1) end
+        end
         if label then Core.Notify("Teleported: " .. label, "info") end
     end)
 end
@@ -40,7 +38,8 @@ end
 function Teleport.Back()
     local last = table.remove(history)
     if not last then Core.Notify("No teleport history yet.", "warn") return end
-    Teleport.To(last, "previous position", true)
+    -- A teleport that did not happen (no save loaded, a game error) keeps the place for the next try.
+    if Teleport.To(last, "previous position", true) == false then table.insert(history, last) end
 end
 
 function Teleport.Blink(distance)
@@ -54,7 +53,7 @@ end
 -- Travel: map pin and "where I look" ------------------------------------------------------------------
 
 local TRAVEL_REASON = "NightCityMenuTravel"
-local travel = { pin = nil }
+local travel = { pin = nil, guard = { count = 0 } }
 Teleport.travel = travel
 
 local function RememberPin(controller)
@@ -95,10 +94,19 @@ function Teleport.Init()
 end
 
 ---The player cannot die for `seconds` (a pin can sit above or below the real ground).
+---Teleports close together share one protection, taken away when the last of them runs out: the
+---first one's timer must not end the protection of the next. Every timer runs when this build is
+---unloaded, so the count always comes back to zero and the protection is always removed. A loaded
+---save starts a new count: the old timers then belong to a player who is gone.
 local function Protect(player, seconds)
-    local id = player:GetEntityID()
-    Game.GetGodModeSystem():AddGodMode(id, gameGodModeType.Immortal, TRAVEL_REASON)
+    local guard = travel.guard
+    if guard.count == 0 then
+        Game.GetGodModeSystem():AddGodMode(player:GetEntityID(), gameGodModeType.Immortal, TRAVEL_REASON)
+    end
+    guard.count = guard.count + 1
     Core.After(seconds, "travel protection", function()
+        guard.count = guard.count - 1
+        if guard.count > 0 or guard ~= travel.guard then return end
         local p = Core.Player()
         if p then Game.GetGodModeSystem():RemoveGodMode(p:GetEntityID(), gameGodModeType.Immortal, TRAVEL_REASON) end
     end)
@@ -167,18 +175,20 @@ function Teleport.Order(sort, pos)
     local locs = Config.data.locations
     local order = {}
     for i = 1, #locs do order[i] = i end
+    -- Drawn on every frame: each location's sort key is worked out once, not on every comparison.
+    local key
     if sort == 2 then
-        table.sort(order, function(a, b)
-            local na, nb = string.lower(tostring(locs[a].name)), string.lower(tostring(locs[b].name))
-            if na == nb then return a < b end
-            return na < nb
-        end)
+        key = {}
+        for i = 1, #locs do key[i] = string.lower(tostring(locs[i].name)) end
     elseif sort == 3 and pos then
-        local function d(i) return (locs[i].x - pos.x) ^ 2 + (locs[i].y - pos.y) ^ 2 end
+        key = {}
+        for i = 1, #locs do key[i] = (locs[i].x - pos.x) ^ 2 + (locs[i].y - pos.y) ^ 2 end
+    end
+    if key then
         table.sort(order, function(a, b)
-            local da, db = d(a), d(b)
-            if da == db then return a < b end
-            return da < db
+            local ka, kb = key[a], key[b]
+            if ka == kb then return a < b end
+            return ka < kb
         end)
     end
     return order
@@ -208,9 +218,6 @@ function Teleport.ToBeacon()
     if not b then Core.Notify("There is no beacon. Drop one first.", "info") return false end
     return Teleport.To(b, "the beacon")
 end
-
--- Another save is another place: the beacon does not carry over.
-Core.OnSessionStart(function() Teleport.beacon = nil end)
 
 ---The last map pin the menu saw, or nil: { x, y, z }.
 function Teleport.Pin() return TrackedPin() or travel.pin end
@@ -264,7 +271,14 @@ function Teleport.QuestTarget()
     return quest.target
 end
 
-Core.OnSessionStart(function() quest.at, quest.target = -math.huge, nil end)
+-- Another save is another place: "Back", the beacon, the last map pin and the protection count do not carry over.
+Core.OnSessionStart(function()
+    for i = #history, 1, -1 do history[i] = nil end
+    Teleport.beacon = nil
+    travel.pin, travel.shown, travel.shownAt = nil, nil, nil
+    travel.guard = { count = 0 }
+    quest.at, quest.target = -math.huge, nil
+end)
 
 ---Where to arrive for a marker: `standoff` metres short of it, on the side `here` is on, turned
 ---`angle` degrees round the marker.
@@ -282,6 +296,7 @@ local SETTLE_ANGLES = { 0, 25, -25, 50, -50, 80, -80, 120, -120 }
 
 ---Once the area around the arrival point has loaded, the player is put on walkable ground at the
 ---same distance from the marker. Tried a few times: far-away ground is not known right after arriving.
+---`arrival` is where the player landed, taken on the first try.
 local function SettleShortOf(marker, from, standoff, arrival, try)
     local player = Core.Player()
     if not player then return end
@@ -290,7 +305,6 @@ local function SettleShortOf(marker, from, standoff, arrival, try)
     -- means they are already walking or driving, and are left alone.
     if try == 1 then arrival = { x = now.x, y = now.y } end
     if (now.x - arrival.x) ^ 2 + (now.y - arrival.y) ^ 2 > 36 then return end
-    local Entities = require("modules/entities")
     -- Seen in game: a marker on an upper floor (an apartment) drops you to the street below it, which
     -- is fine. Where you came to rest is checked first, and only if that is not walkable ground are
     -- other spots at the same distance tried, at the marker's height and then at yours.
@@ -356,7 +370,7 @@ function Teleport.ToQuest(exact)
         -- Facing the objective.
         local yaw = math.deg(math.atan2(-(q.x - arrival.x), q.y - arrival.y))
         Teleport.To({ x = arrival.x, y = arrival.y, z = q.z + 1.5, yaw = yaw }, string.format("%.0f m short of the quest objective", standoff))
-        Core.After(1.0, "quest arrival", function() SettleShortOf(q, from, standoff, arrival, 1) end)
+        Core.After(1.0, "quest arrival", function() SettleShortOf(q, from, standoff, nil, 1) end)
     end)
 end
 
@@ -395,9 +409,9 @@ function Teleport.ImportLocations(text)
         return false
     end
     local locs = Config.data.locations
-    local added, skipped = 0, 0
+    local added, skipped, full = 0, 0, false
     for _, item in ipairs(data) do
-        if #locs >= Teleport.MAX_LOCATIONS then break end
+        if #locs >= Teleport.MAX_LOCATIONS then full = true break end
         if type(item) == "table" and Finite(item.x) and Finite(item.y) and Finite(item.z) then
             local name = type(item.name) == "string" and item.name:gsub("[%c]", ""):gsub("^%s+", ""):gsub("%s+$", "") or ""
             if name == "" then name = string.format("Location %d", #locs + 1) end
@@ -417,13 +431,15 @@ function Teleport.ImportLocations(text)
             end
         end
     end
+    local fullText = string.format("You have %d saved locations, the most the menu keeps: delete some to import the rest.", Teleport.MAX_LOCATIONS)
     if added == 0 then
+        if full then Core.Notify(fullText, "warn") return false end
         Core.Notify(skipped > 0 and "You already have every location in that list." or "That list has no usable locations.", "info")
         return false
     end
     Config.Touch()
-    Core.Notify(string.format("%d location%s imported%s.", added, added == 1 and "" or "s",
-        skipped > 0 and string.format(" (%d you already had)", skipped) or ""))
+    Core.Notify(string.format("%d location%s imported%s.%s", added, added == 1 and "" or "s",
+        skipped > 0 and string.format(" (%d you already had)", skipped) or "", full and " " .. fullText or ""))
     return added
 end
 
@@ -468,10 +484,10 @@ local function DrawTravel()
         local values = Config.data.values
         ImGui.SetNextItemWidth(240 * (tonumber(Config.data.settings.fontScale) or 1))
         local m, used = ImGui.SliderInt("##queststandoff", values.questStandoff or 25, 5, 100, "%d m")
+        if used then values.questStandoff = m; Config.Touch() end
         ImGui.SameLine()
         W.Dim("short of the quest marker")
         ImGui.SameLine()
-        if used then values.questStandoff = m; Config.Touch() end
         W.Tooltip("How far from the quest marker you arrive. The game does not tell mods where a quest's trigger areas are, so pick more for big outdoor objectives and less indoors.")
         if ImGui.SmallButton("Onto the marker instead") then Core.Defer("teleport to quest exact", function() Teleport.ToQuest(true) end) end
         W.Tooltip("Lands on the marker itself. This can put you inside the area a quest expects you to walk into, and some quests then do not continue.")
@@ -497,7 +513,12 @@ function Teleport.Nudge(dz)
 end
 
 function Teleport.SaveHere(name)
-    Core.WithPlayer("Save location", function(player)
+    -- The same cap as importing: the list is drawn on every frame and written to config.json, and the hotkey adds one on every press.
+    if #Config.data.locations >= Teleport.MAX_LOCATIONS then
+        Core.Notify(string.format("You have %d saved locations, the most the menu keeps. Delete some first.", Teleport.MAX_LOCATIONS), "warn")
+        return false
+    end
+    return Core.WithPlayer("Save location", function(player)
         local h = Here(player)
         if not name or name == "" then name = string.format("Location %d", #Config.data.locations + 1) end
         h.name = name

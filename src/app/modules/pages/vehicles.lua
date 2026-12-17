@@ -2,22 +2,33 @@
 
 local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
+local Config = require("modules/config")
 local Features = require("modules/features")
 local Theme = require("modules/theme")
 local W = require("modules/widgets")
+local E = require("modules/entities")
 
 local Vehicles = {}
 local REASON = "NightCityMenu"
 
-local function Mounted()
-    local player = Core.Player()
+---The vehicle the player sits in, or nil. Toggles pass the player they were given, to skip a second lookup.
+local function Mounted(player)
+    player = player or Core.Player()
     if not player then return nil end
-    return player:GetMountedVehicle()
+    local ok, v = pcall(function() return player:GetMountedVehicle() end)
+    if ok then return v end
+    return nil
+end
+
+---Moves a vehicle straight up by `dz` metres, upright and facing the way it faced.
+local function Raise(v, dz)
+    local pos = v:GetWorldPosition()
+    Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + dz, 1), EulerAngles.new(0, 0, v:GetWorldYaw()))
 end
 
 -- Invulnerable vehicles ------------------------------------------------------------------------------
 
-local protected = {}   -- EntityIDs we made invulnerable
+local protected = {}   -- [E.Key] = EntityID of every vehicle we made invulnerable; keyed, so one vehicle is listed once
 
 local function ProtectCurrent()
     local vehicle = Mounted()
@@ -26,7 +37,7 @@ local function ProtectCurrent()
     local id = vehicle:GetEntityID()
     if gms:GetGodModeCount(id, gameGodModeType.Invulnerable) > 0 then return end
     gms:AddGodMode(id, gameGodModeType.Invulnerable, REASON)
-    table.insert(protected, id)
+    protected[E.Key(id)] = id
 end
 
 Features.Define({
@@ -42,7 +53,7 @@ Features.Define({
     enable = function() ProtectCurrent() end,
     disable = function()
         local gms = Game.GetGodModeSystem()
-        for _, id in ipairs(protected) do
+        for _, id in pairs(protected) do
             pcall(function() gms:RemoveGodMode(id, gameGodModeType.Invulnerable, REASON) end)
         end
         protected = {}
@@ -54,8 +65,8 @@ Features.Define({
     name = "Auto-repair",
     desc = "Keeps the vehicle you are driving repaired (checked every 2 seconds).",
     tick = 2,
-    update = function()
-        local v = Mounted()
+    update = function(player)
+        local v = Mounted(player)
         if v and v.vehicleComponent then v.vehicleComponent:RepairVehicle() end
     end,
 })
@@ -81,7 +92,7 @@ Features.Define({
     end,
     tick = 0.25,
     update = function(player)
-        local v = Mounted()
+        local v = Mounted(player)
         if not v then return end
         local sps = Game.GetStatPoolsSystem()
         local pool = gamedataStatPoolType.VehicleMissileLauncherCharges
@@ -94,8 +105,13 @@ Features.Define({
 -- Every vehicle whose lights were recoloured is remembered by ID, so switching off puts the game's own
 -- colour back on all of them, also on the ones the player has left.
 
-local lights = { touched = {}, applied = nil, appliedAt = -math.huge }
+-- touched: [E.Key] = EntityID of every vehicle recoloured. key/r/g/b: what was put on last, and when.
+local lights = { touched = {}, key = nil, r = nil, g = nil, b = nil, appliedAt = -math.huge }
 Vehicles.lights = lights
+
+local function ForgetLights()
+    lights.touched, lights.key, lights.appliedAt = {}, nil, -math.huge
+end
 
 local function LightController(v)
     -- The component's controller field reads as nil from Lua; the getters return it.
@@ -140,7 +156,7 @@ function Vehicles.Hue(h)
 end
 
 local function WantedColor()
-    local v = require("modules/config").data.values
+    local v = Config.data.values
     if v.vehLightRainbow then
         return Vehicles.Hue(Core.time / math.max(1, v.vehLightCycle))
     end
@@ -149,7 +165,6 @@ local function WantedColor()
 end
 
 local function ResetAllLights()
-    local E = require("modules/entities")
     local done = {}
     -- The vehicle the player sits in is reset directly; the others only if the game still has them loaded.
     local current = Mounted()
@@ -166,35 +181,32 @@ local function ResetAllLights()
             if v then Core.TryQuiet("reset vehicle lights", ResetLightColor, v) end
         end
     end
-    lights.touched, lights.applied, lights.appliedAt = {}, nil, -math.huge
+    ForgetLights()
 end
 
 local vehLights = Features.Define({
     id = "vehlights", page = "vehicles", group = "Lights",
     name = "Vehicle light colour",
     desc = "Recolours the lights of the vehicle you are in, with a fixed colour or a rainbow. Switching off puts the normal colour back.",
-    session = function() lights.touched, lights.applied, lights.appliedAt = {}, nil, -math.huge end,
+    session = ForgetLights,
     disable = ResetAllLights,
     tick = 0.05,
-    update = function()
-        local v = Mounted()
+    update = function(player)
+        local v = Mounted(player)
         if not v then return end
-        local E = require("modules/entities")
         local id = v:GetEntityID()
         local key = E.Key(id)
         local r, g, b = WantedColor()
-        local same = lights.applied and lights.applied.key == key and lights.applied.r == r
-            and lights.applied.g == g and lights.applied.b == b
+        local same = lights.key == key and lights.r == r and lights.g == g and lights.b == b
         -- A fixed colour is put on again now and then, in case the game reset it (headlights switched, damage).
         if same and Core.time - lights.appliedAt < 1 then return end
         lights.touched[key] = id
         SetLightColor(v, r, g, b)
-        lights.applied, lights.appliedAt = { key = key, r = r, g = g, b = b }, Core.time
+        lights.key, lights.r, lights.g, lights.b, lights.appliedAt = key, r, g, b, Core.time
     end,
 })
 
 vehLights.draw = function()
-    local Config = require("modules/config")
     local v = Config.data.values
     local on, clicked = ImGui.Checkbox("Rainbow##vehlights", v.vehLightRainbow == true)
     if clicked and type(on) == "boolean" then v.vehLightRainbow = on; Config.Touch() end
@@ -237,9 +249,7 @@ function Vehicles.Flip()
     Core.Defer("Flip", function()
         local v = Mounted()
         if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-        local pos = v:GetWorldPosition()
-        local yaw = v:GetWorldYaw()
-        Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + 1.5, 1), EulerAngles.new(0, 0, yaw))
+        Raise(v, 1.5)
         Core.Notify("Vehicle set upright.")
     end)
 end
@@ -248,25 +258,41 @@ function Vehicles.Boost(height)
     Core.Defer("Lift", function()
         local v = Mounted()
         if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-        local pos = v:GetWorldPosition()
-        Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + height, 1), EulerAngles.new(0, 0, v:GetWorldYaw()))
+        Raise(v, height)
+    end)
+end
+
+-- The tools below pick their vehicle on the next game update, run fn(vehicle) there and report the result.
+-- fn returning false means it already told the player why nothing happened.
+
+local function LookedAtVehicle()
+    local target = E.LookedAt()
+    if target and E.IsVehicle(target) then return target end
+    return nil
+end
+
+local function MountedOrLookedAt()
+    return Mounted() or LookedAtVehicle()
+end
+
+local function Act(label, find, missing, unsupported, fn)
+    Core.Defer(label, function()
+        local v = find()
+        if not v then Core.Notify(missing, "warn") return end
+        local ok, result = pcall(fn, v)
+        if ok then
+            if result ~= false then Core.Notify(label .. ".") end
+        else
+            Core.LogOnce(label .. ": " .. tostring(result))
+            Core.Notify(label .. unsupported, "error")
+        end
     end)
 end
 
 -- Tools for the vehicle you are in ------------------------------------------------------------------
 
 local function OnMounted(label, fn)
-    Core.Defer(label, function()
-        local v = Mounted()
-        if not v then Core.Notify("You are not in a vehicle.", "warn") return end
-        local ok, err = pcall(fn, v)
-        if ok then
-            Core.Notify(label .. ".")
-        else
-            Core.LogOnce(label .. ": " .. tostring(err))
-            Core.Notify(label .. " does not work on this vehicle or game version.", "error")
-        end
-    end)
+    Act(label, Mounted, "You are not in a vehicle.", " does not work on this vehicle or game version.", fn)
 end
 
 function Vehicles.Engine(on)
@@ -284,22 +310,7 @@ end
 -- Doors, windows, lights, horn and radio: the vehicle you are in, or else the one you look at --------
 
 local function OnVehicle(label, fn)
-    Core.Defer(label, function()
-        local E = require("modules/entities")
-        local v = Mounted()
-        if not v then
-            local target = E.LookedAt()
-            if target and E.IsVehicle(target) then v = target end
-        end
-        if not v then Core.Notify("Get in a vehicle or look at one first.", "warn") return end
-        local ok, err = pcall(fn, v, E)
-        if ok then
-            Core.Notify(label .. ".")
-        else
-            Core.LogOnce(label .. ": " .. tostring(err))
-            Core.Notify(label .. " does not work on this vehicle or game version.", "error")
-        end
-    end)
+    Act(label, MountedOrLookedAt, "Get in a vehicle or look at one first.", " does not work on this vehicle or game version.", fn)
 end
 
 function Vehicles.Doors(open)
@@ -326,7 +337,7 @@ local function SetHorn(v, on)
 end
 
 function Vehicles.Horn()
-    OnVehicle("Horn", function(v, E)
+    OnVehicle("Horn", function(v)
         if not SetHorn(v, true) then error("no horn function") end
         local id = v:GetEntityID()
         Core.After(1.5, "horn off", function()
@@ -365,40 +376,34 @@ end
 -- Tools for the vehicle you are looking at ------------------------------------------------------------
 
 local function OnLookedAt(label, fn)
-    Core.Defer(label, function()
-        local E = require("modules/entities")
-        local target = E.LookedAt()
-        if not (target and E.IsVehicle(target)) then Core.Notify("Look at a vehicle first.", "warn") return end
-        local ok, err = pcall(fn, target, E)
-        if ok then
-            if err ~= false then Core.Notify(label .. ".") end
-        else
-            Core.LogOnce(label .. ": " .. tostring(err))
-            Core.Notify(label .. " does not work in this game version.", "error")
-        end
-    end)
+    Act(label, LookedAtVehicle, "Look at a vehicle first.", " does not work in this game version.", fn)
 end
 
 function Vehicles.ExplodeTarget()
-    OnLookedAt("Vehicle blown up", function(v, E) return E.ExplodeVehicle(v) end)
+    OnLookedAt("Vehicle blown up", E.ExplodeVehicle)
 end
 
 function Vehicles.LaunchTarget()
-    OnLookedAt("Vehicle launched", function(v)
-        local pos = v:GetWorldPosition()
-        Game.GetTeleportationFacility():Teleport(v, Vector4.new(pos.x, pos.y, pos.z + 20, 1), EulerAngles.new(0, 0, v:GetWorldYaw()))
-    end)
+    OnLookedAt("Vehicle launched", function(v) Raise(v, 20) end)
 end
 
 function Vehicles.EnterTarget(seat)
-    OnLookedAt("Getting in", function(v, E) return E.EnterVehicle(v, seat) end)
+    OnLookedAt("Getting in", function(v) return E.EnterVehicle(v, seat) end)
 end
 
 -- Garage ---------------------------------------------------------------------------------------------
 
-local garage = { list = nil, query = "", filter = 0 }
+-- needle: the search text in lower case, kept with the query so it is not lowered again on every frame.
+-- owned: how many entries are unlocked, counted again whenever the list or an entry changes (not on every frame).
+local garage = { list = nil, query = "", needle = "", filter = 0, owned = 0 }
 -- Another save owns different vehicles.
 Core.OnSessionStart(function() garage.list = nil end)
+
+local function CountOwned()
+    local owned = 0
+    for _, e in ipairs(garage.list or {}) do if e.unlocked then owned = owned + 1 end end
+    garage.owned = owned
+end
 
 local function LoadGarage()
     local vs = Game.GetVehicleSystem()
@@ -413,21 +418,25 @@ local function LoadGarage()
         end)
         local label = (maker ~= "" and (maker .. " ") or "") .. (name ~= "" and name or tostring(entry.recordID.value))
         table.insert(out, {
-            id = entry.recordID, sid = entry.recordID.value, label = label, kind = kind,
+            sid = entry.recordID.value, label = label, kind = kind,
             unlocked = entry.isUnlocked, search = string.lower(label .. " " .. tostring(entry.recordID.value) .. " " .. kind),
         })
     end
     table.sort(out, function(a, b) return a.label < b.label end)
     garage.list = out
+    CountOwned()
 end
 
 local function SetUnlocked(entry, on)
     Core.Defer("Garage", function()
         Game.GetVehicleSystem():EnablePlayerVehicle(entry.sid, on, false)
         entry.unlocked = on
+        CountOwned()
         Core.Notify((on and "Unlocked " or "Removed ") .. entry.label, on and "ok" or "info")
     end)
 end
+
+local FILTERS = { "All", "Owned", "Not owned" }
 
 local function DrawGarage(now)
     W.Section("Garage", "call any vehicle from your phone")
@@ -438,10 +447,11 @@ local function DrawGarage(now)
 
     ImGui.SetNextItemWidth(240)
     local q, ch = ImGui.InputTextWithHint("##vsearch", "Search vehicles...", garage.query, 64)
-    if ch then garage.query = q end
+    if ch and type(q) == "string" then garage.query, garage.needle = q, string.lower(q) end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(130)
-    garage.filter = ImGui.Combo("##vfilter", garage.filter, { "All", "Owned", "Not owned" }, 3)
+    local f, fch = ImGui.Combo("##vfilter", garage.filter, FILTERS, #FILTERS)
+    if fch and type(f) == "number" then garage.filter = f end
     ImGui.SameLine()
     if ImGui.SmallButton("Refresh") then Core.Defer("Garage", LoadGarage) end
     ImGui.SameLine()
@@ -453,12 +463,10 @@ local function DrawGarage(now)
         end)
     end
 
-    local owned = 0
-    for _, e in ipairs(garage.list) do if e.unlocked then owned = owned + 1 end end
-    W.Dim(string.format("%d / %d owned", owned, #garage.list))
+    W.Dim(string.format("%d / %d owned", garage.owned, #garage.list))
 
     ImGui.BeginChild("##garage", 0, 300, true)
-    local query = string.lower(garage.query)
+    local query = garage.needle
     for i, e in ipairs(garage.list) do
         local show = (query == "" or e.search:find(query, 1, true))
             and (garage.filter == 0 or (garage.filter == 1 and e.unlocked) or (garage.filter == 2 and not e.unlocked))
@@ -519,11 +527,11 @@ function Vehicles.Draw(now)
     if W.Button("Next station", 120) then Vehicles.NextStation() end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(240)
-    local values = require("modules/config").data.values
+    local values = Config.data.values
     local station, picked = ImGui.Combo("##station", (values.radioStation or 1) - 1, Vehicles.STATIONS, #Vehicles.STATIONS)
     if picked and type(station) == "number" then
         values.radioStation = station + 1
-        require("modules/config").Touch()
+        Config.Touch()
         Vehicles.Station(station + 1)
     end
     W.Help("Picking a station switches the radio on and tunes it. Motorbikes have no doors or windows to open.")
@@ -540,8 +548,13 @@ function Vehicles.Draw(now)
 
     W.Section("Spawn a vehicle", "any vehicle in the game, including modded ones")
     if W.Primary("Browse vehicles in the Armory") then
-        local Config = require("modules/config")
-        Config.data.values.armoryTab = 4
+        -- Found by its id, so a reordered Armory still opens on vehicles. Required here: the Armory loads
+        -- most of the item pages, which this page does not otherwise need.
+        local tab = 4
+        for i, def in ipairs(require("modules/pages/armory").TABS) do
+            if def.id == "vehicles" then tab = i break end
+        end
+        Config.data.values.armoryTab = tab
         Config.data.settings.lastPage = "armory"
         Config.Touch()
     end

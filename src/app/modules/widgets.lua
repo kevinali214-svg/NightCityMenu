@@ -564,7 +564,7 @@ function W.Stepper(id, value, min, max, step, width)
     W.SameLine(4)
     ImGui.SetNextItemWidth(width or 80)
     local v, used = ImGui.InputInt("##v", value, 0, 0)
-    if used then value = v; changed = true end
+    if used and type(v) == "number" then value = v; changed = true end
     W.SameLine(4)
     if ImGui.Button("+", 0, 0) then value = value + step; changed = true end
     ImGui.PopID()

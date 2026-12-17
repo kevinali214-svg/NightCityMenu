@@ -72,15 +72,16 @@ function Catalog:Update()
     end
 end
 
----Items matching `query` (plain text) and `accept(item)`. The result is cached under `key`, so the
----list is only re-filtered when the search text or filter actually changes.
-function Catalog:Filter(query, key, accept)
+---Items matching `query` (plain text) and `accept(item, extra)`. The result is cached under `key`, so the
+---list is only re-filtered when the search text or filter actually changes. `extra` lets a caller pass
+---a fixed filter function instead of building a new closure on every frame.
+function Catalog:Filter(query, key, accept, extra)
     key = tostring(query) .. "|" .. tostring(key) .. "|" .. #self.items
     if key == self.cacheKey then return self.cache end
     local q = string.lower(query or "")
     local out = {}
     for _, item in ipairs(self.items) do
-        if (q == "" or item.search:find(q, 1, true)) and (accept == nil or accept(item)) then
+        if (q == "" or item.search:find(q, 1, true)) and (accept == nil or accept(item, extra)) then
             out[#out + 1] = item
         end
     end

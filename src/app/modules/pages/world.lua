@@ -7,7 +7,9 @@ local Features = require("modules/features")
 local W = require("modules/widgets")
 
 local World = {}
-local DILATION = "NightCityMenu"
+local DILATION = "NightCityMenu"       -- also unset by name in onShutdown (init.lua)
+local frozenStamp = nil                -- the moment Freeze time holds the clock at
+local natural = false                  -- true after "Natural cycle": no weather button is shown as chosen
 
 World.weathers = {
     { "Sunny", "24h_weather_sunny" }, { "Light clouds", "24h_weather_light_clouds" },
@@ -34,7 +36,7 @@ function World.SetTime(hour, minute)
         end)
         if not ok then ts:SetGameTimeByHMS(hour, minute, 0) end
         Core.cache.hour, Core.cache.minute = hour, minute
-        if Features.byId.freezetime.enabled then World.frozenStamp = nil end
+        if Features.byId.freezetime.enabled then frozenStamp = nil end
         Core.Notify(string.format("Time set to %02d:%02d", hour, minute), "info")
     end)
 end
@@ -44,17 +46,17 @@ Features.Define({
     name = "Freeze time of day",
     desc = "The clock stops: the sky, lighting and NPC schedules stay where they are.",
     enable = function()
-        World.frozenStamp = nil
+        frozenStamp = nil
         local tl = Features.byId.timelapse
         if tl and tl.enabled then Features.Set(tl, false, true) end
     end,
     tick = 1,
     update = function()
         local ts = Game.GetTimeSystem()
-        if not World.frozenStamp then
-            World.frozenStamp = math.floor(ts:GetGameTimeStamp())
+        if not frozenStamp then
+            frozenStamp = math.floor(ts:GetGameTimeStamp())
         else
-            ts:SetGameTimeBySeconds(World.frozenStamp)
+            ts:SetGameTimeBySeconds(frozenStamp)
         end
     end,
 })
@@ -105,10 +107,14 @@ local slowmo = Features.Define({
 slowmo.draw = function()
     ImGui.SetNextItemWidth(240)
     local v, used = ImGui.SliderFloat("World speed##slowmo", Config.data.values.timeScale, 0.05, 0.95, "%.2fx")
-    if used then
+    if used and type(v) == "number" then
         Config.data.values.timeScale = v
         Config.Touch()
-        pcall(function() Game.GetTimeSystem():SetTimeDilation(DILATION, v) end)
+        -- Applied on the next update, and only if Slow motion is still on by then (Stop time or a panic
+        -- may have switched it off in between, and its dilation must not come back without it).
+        Core.Defer("slow motion speed", function()
+            if slowmo.enabled then Game.GetTimeSystem():SetTimeDilation(DILATION, Config.data.values.timeScale) end
+        end)
     end
 end
 
@@ -196,7 +202,12 @@ Features.Define({
         if slowmo.enabled then Features.Set(slowmo, false, true) end
         local ts = Game.GetTimeSystem()
         ts:SetIgnoreTimeDilationOnLocalPlayerZero(true)
-        ts:SetTimeDilation(STOP, 0.0000000000001)
+        -- A failed enable gets no disable call, so the player's exemption is taken back here.
+        local ok, err = pcall(function() ts:SetTimeDilation(STOP, 0.0000000000001) end)
+        if not ok then
+            pcall(function() ts:SetIgnoreTimeDilationOnLocalPlayerZero(false) end)
+            error(err, 0)
+        end
     end,
     disable = function()
         local ts = Game.GetTimeSystem()
@@ -207,11 +218,16 @@ Features.Define({
 
 -- Weather ----------------------------------------------------------------------------------------------
 
+local function ApplyWeather(w)
+    Game.GetWeatherSystem():SetWeather(w[2], 10.0, 5)
+end
+
 function World.SetWeather(index)
     local w = World.weathers[index]
     if not w then return end
     Core.WithPlayer("Weather", function()
-        Game.GetWeatherSystem():SetWeather(w[2], 10.0, 5)
+        ApplyWeather(w)
+        natural = false
         Config.data.values.weather = index
         Config.Touch()
         Core.Notify("Weather: " .. w[1], "info")
@@ -223,7 +239,7 @@ function World.ResetWeather()
         -- Lock weather would put the old weather straight back.
         if Features.byId.lockweather and Features.byId.lockweather.enabled then Features.Set("lockweather", false, true) end
         Game.GetWeatherSystem():ResetWeather(true)
-        World.natural = true
+        natural = true
         Core.Notify("Weather returned to the natural cycle.", "info")
     end)
 end
@@ -236,7 +252,7 @@ Features.Define({
     tick = 30,
     update = function()
         local w = World.weathers[Config.data.values.weather]
-        if w then Game.GetWeatherSystem():SetWeather(w[2], 10.0, 5) end
+        if w then ApplyWeather(w) end
     end,
 })
 
@@ -255,7 +271,7 @@ local autosaveFeature = Features.Define({
     session = function() autosave.nextAt = Core.time + AutosaveSeconds() end,
     tick = 1,
     update = function()
-        if Core.cache.paused then return end
+        if Core.Paused() then return end      -- the cached flag still says "running" on the pause menu
         if not autosave.nextAt then autosave.nextAt = Core.time + AutosaveSeconds() end
         -- A shorter interval chosen on the slider counts from now, not from the old, later time.
         autosave.nextAt = math.min(autosave.nextAt, Core.time + AutosaveSeconds())
@@ -304,12 +320,11 @@ local randomWeatherFeature = Features.Define({
     session = function() randomWeather.nextAt = Core.time + Config.data.values.weatherMinutes * 60 end,
     tick = 1,
     update = function()
-        if Core.cache.paused then return end
+        if Core.Paused() then return end      -- the cached flag still says "running" on the pause menu
         local every = Config.data.values.weatherMinutes * 60
         randomWeather.nextAt = math.min(randomWeather.nextAt or Core.time, Core.time + every)
         if Core.time < randomWeather.nextAt then return end
         randomWeather.nextAt = Core.time + every
-        World.natural = false
         World.SetWeather(World.PickWeather(Config.data.values.weather))
     end,
 })
@@ -330,11 +345,19 @@ local CHAOS = {
         for _, npc in ipairs(E.NPCsAround(CHAOS_RADIUS, 30)) do
             if not E.EntryFor(npc) then npcs[#npcs + 1] = npc end
         end
+        -- Every NPC's attitude agent is read once, not once per pair.
+        local agents = {}
+        for i, npc in ipairs(npcs) do
+            local ok, agent = pcall(function() return npc:GetAttitudeAgent() end)
+            if ok and agent then agents[i] = agent end
+        end
         local links = 0
-        for i, a in ipairs(npcs) do
-            for j, b in ipairs(npcs) do
-                if i ~= j and pcall(function()
-                    a:GetAttitudeAgent():SetAttitudeTowards(b:GetAttitudeAgent(), EAIAttitude.AIA_Hostile)
+        for i = 1, #npcs do
+            local a = agents[i]
+            for j = 1, #npcs do
+                local b = agents[j]
+                if i ~= j and a and b and pcall(function()
+                    a:SetAttitudeTowards(b, EAIAttitude.AIA_Hostile)
                 end) then links = links + 1 end
             end
         end
@@ -342,10 +365,11 @@ local CHAOS = {
     end },
     knockdown = { "Mass knockdown", function(E, player)
         local n = 0
+        local ses, effect = Game.GetStatusEffectSystem(), TweakDBID.new("BaseStatusEffect.Knockdown")
+        local record, source = player:GetRecordID(), player:GetEntityID()
         for _, npc in ipairs(E.NPCsAround(CHAOS_RADIUS, 40)) do
             if not E.EntryFor(npc) and pcall(function()
-                Game.GetStatusEffectSystem():ApplyStatusEffect(npc:GetEntityID(), TweakDBID.new("BaseStatusEffect.Knockdown"),
-                    player:GetRecordID(), player:GetEntityID())
+                ses:ApplyStatusEffect(npc:GetEntityID(), effect, record, source)
             end) then n = n + 1 end
         end
         return n, n > 0
@@ -366,6 +390,7 @@ local CHAOS = {
     end },
 }
 local CHAOS_ORDER = { "riot", "knockdown", "purge", "vehicles" }
+local CHAOS_SUBTITLE = "everyone and everything within " .. CHAOS_RADIUS .. " m"
 
 ---Runs a chaos action on the next game update. NPCs and vehicles you spawned are left out.
 function World.Chaos(id)
@@ -388,7 +413,7 @@ function World.Chaos(id)
 end
 
 local function DrawChaos(now)
-    W.Section("Chaos", "everyone and everything within " .. CHAOS_RADIUS .. " m")
+    W.Section("Chaos", CHAOS_SUBTITLE)
     for i, id in ipairs(CHAOS_ORDER) do
         if i > 1 then ImGui.SameLine() end
         if W.Confirm("chaos" .. id, CHAOS[id][1], now, 150) then World.Chaos(id) end
@@ -399,6 +424,12 @@ end
 -- Drawing --------------------------------------------------------------------------------------------
 
 local draft = { hour = nil, minute = nil }
+local PRESETS = { { "Dawn", 6, 0 }, { "Noon", 12, 0 }, { "Golden hour", 18, 30 }, { "Dusk", 20, 0 }, { "Midnight", 0, 0 } }
+local STEPS = { { "-1h", -1 }, { "+1h", 1 }, { "+6h", 6 }, { "+12h", 12 } }
+
+-- Button labels made once rather than on every frame.
+local weatherLabels = {}
+for i, w in ipairs(World.weathers) do weatherLabels[i] = w[1] .. "##w" end
 
 -- Buttons are pressed while the overlay is being drawn; the game is changed on its next update instead.
 local function SetTimeLater(hour, minute)
@@ -409,8 +440,7 @@ function World.DrawActions(now)
     local c = Core.cache
     W.Section("Clock", string.format("%02d:%02d", c.hour or 0, c.minute or 0))
 
-    local presets = { { "Dawn", 6, 0 }, { "Noon", 12, 0 }, { "Golden hour", 18, 30 }, { "Dusk", 20, 0 }, { "Midnight", 0, 0 } }
-    for i, p in ipairs(presets) do
+    for i, p in ipairs(PRESETS) do
         if i > 1 then ImGui.SameLine() end
         if W.Button(p[1]) then SetTimeLater(p[2], p[3]) end
     end
@@ -418,29 +448,27 @@ function World.DrawActions(now)
     draft.hour = draft.hour or (c.valid and c.hour) or 12
     draft.minute = draft.minute or (c.valid and c.minute) or 0
     ImGui.SetNextItemWidth(160)
-    draft.hour = ImGui.SliderInt("##hour", draft.hour, 0, 23, "%02d h")
+    local h = ImGui.SliderInt("##hour", draft.hour, 0, 23, "%02d h")
+    if type(h) == "number" then draft.hour = h end
     ImGui.SameLine()
     ImGui.SetNextItemWidth(160)
-    draft.minute = ImGui.SliderInt("##minute", draft.minute, 0, 59, "%02d min")
+    local m = ImGui.SliderInt("##minute", draft.minute, 0, 59, "%02d min")
+    if type(m) == "number" then draft.minute = m end
     ImGui.SameLine()
     if W.Primary("Set time") then SetTimeLater(draft.hour, draft.minute) end
-    ImGui.SameLine()
-    if ImGui.SmallButton("-1h") then SetTimeLater(((c.hour or 0) - 1) % 24, c.minute or 0) end
-    ImGui.SameLine()
-    if ImGui.SmallButton("+1h") then SetTimeLater(((c.hour or 0) + 1) % 24, c.minute or 0) end
-    ImGui.SameLine()
-    if ImGui.SmallButton("+6h") then SetTimeLater(((c.hour or 0) + 6) % 24, c.minute or 0) end
-    ImGui.SameLine()
-    if ImGui.SmallButton("+12h") then SetTimeLater(((c.hour or 0) + 12) % 24, c.minute or 0) end
+    for _, step in ipairs(STEPS) do
+        ImGui.SameLine()
+        if ImGui.SmallButton(step[1]) then SetTimeLater(((c.hour or 0) + step[2]) % 24, c.minute or 0) end
+    end
 
     W.Section("Set the weather")
     local v = Config.data.values
-    for i, w in ipairs(World.weathers) do
+    for i = 1, #World.weathers do
         if (i - 1) % 5 ~= 0 then ImGui.SameLine() end
-        local selected = v.weather == i and not World.natural
+        local selected = v.weather == i and not natural
         local pressed
-        if selected then pressed = W.Primary(w[1] .. "##w", 110) else pressed = W.Button(w[1] .. "##w", 110) end
-        if pressed then World.natural = false; Core.Defer("weather", function() World.SetWeather(i) end) end
+        if selected then pressed = W.Primary(weatherLabels[i], 110) else pressed = W.Button(weatherLabels[i], 110) end
+        if pressed then natural = false; Core.Defer("weather", function() World.SetWeather(i) end) end
     end
     if W.Button("Natural cycle", 228) then Core.Defer("weather", World.ResetWeather) end
     DrawChaos(now or Core.time)

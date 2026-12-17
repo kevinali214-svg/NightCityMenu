@@ -29,6 +29,7 @@ local function Defaults()
         features = {},              -- [featureId] = true
         values = {                  -- per-feature sliders etc.
             carryCapacity = 500,
+            fusionLimit = 4,        -- Armory editor: most iconic perks added to one weapon
             damageMultiplier = 2,
             timeScale = 0.3,
             blinkDistance = 10,
@@ -154,6 +155,7 @@ local function Defaults()
         sceneCombos = {},           -- Scenes page: saved combinations { name, scene, a, b }
         kits = {},                  -- item kits: { name, items = { { id, name, qty } } }
         profiles = {},              -- { name, features = { id = true }, values = { key = number|boolean } }
+        fusions = {},               -- forged weapons: { id, base, name, perks = { { id, field, text, from } } } (modules/fusion.lua)
     }
 end
 
@@ -175,7 +177,12 @@ local RANGES = {
     values = {
         damageMultiplier = { 1, 1000 }, timeScale = { 0.01, 1 }, jumpMultiplier = { 1, 50 }, speedMultiplier = { 1, 50 },
         flySpeed = { 1, 500 }, fireRate = { 1, 100 }, extraProjectiles = { 1, 100 }, magMultiplier = { 1, 100 },
-        xpMultiplier = { 1, 100 }, armoryTab = { 1, 7 }, armoryTier = { 1, 8 }, armoryQty = { 1, 9999 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
+        xpMultiplier = { 1, 100 }, armoryTab = { 1, 7 }, fusionLimit = { 1, 12 },
+        -- Values the menu's own controls keep in range; clamped here too so a hand-edited config.json or profile stays sane.
+        timeLapse = { 1, 60 }, weather = { 1, 9 }, radioStation = { 1, 15 }, aimMode = { 1, 2 }, aimPart = { 1, 2 }, espWho = { 1, 2 },
+        chamsWho = { 1, 2 }, chamsStyle = { 1, 9 }, aimRange = { 10, 150 }, espRange = { 10, 150 }, chamsRange = { 10, 100 },
+        lootKind = { 1, 8 }, lootRarity = { 1, 7 }, lootTier = { 1, 8 }, carryCapacity = { 0, 5000 }, bonusHealth = { 0, 5000 },
+        bonusArmor = { 0, 5000 }, bonusRam = { 0, 60 }, pedRadius = { 3, 60 }, moneyAmount = { 0, 2147483647 }, armoryTier = { 1, 8 }, armoryQty = { 1, 9999 }, spawnCount = { 1, 30 }, lootCount = { 1, 30 }, wantedStars = { 1, 5 },
         aimSmooth = { 0, 95 }, aimArea = { 1, 100 }, blinkDistance = { 1, 500 }, questStandoff = { 5, 100 },
         radarSize = { 100, 400 }, radarRange = { 10, 200 }, radarCorner = { 1, 4 }, radarWho = { 1, 2 },
         crossStyle = { 1, 4 }, crossSize = { 1, 60 }, crossThickness = { 1, 6 }, crossColor = { 1, 5 },
@@ -191,11 +198,13 @@ local RANGES = {
 }
 local WHOLE = { theme = true, hudCorner = true, wantedStars = true, spawnCount = true, lootCount = true,
                 radarCorner = true, radarWho = true, crossStyle = true, crossColor = true, aimPriority = true,
-                espBoxStyle = true, speedoUnit = true, espWhen = true, armoryTab = true, armoryTier = true, armoryQty = true }
+                espBoxStyle = true, speedoUnit = true, espWhen = true, armoryTab = true, armoryTier = true, armoryQty = true, fusionLimit = true,
+                timeLapse = true, weather = true, radioStation = true, aimMode = true, aimPart = true, espWho = true, chamsWho = true,
+                chamsStyle = true, lootKind = true, lootRarity = true, lootTier = true, moneyAmount = true }
 
 ---Makes a loaded config safe to use: anything of the wrong type goes back to its default, numbers are clamped.
 local function Sanitize(data, defaults)
-    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems", "kits", "sceneCombos" }) do
+    for _, key in ipairs({ "settings", "values", "features", "locations", "favourites", "recentSpawns", "snippets", "weaponBuilds", "pinned", "profiles", "recentItems", "kits", "sceneCombos", "fusions" }) do
         if type(data[key]) ~= "table" then data[key] = defaults[key] end
     end
     for _, section in ipairs({ "settings", "values" }) do

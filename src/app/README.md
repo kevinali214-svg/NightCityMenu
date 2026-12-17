@@ -38,7 +38,8 @@ both folders.
   and vehicles: pick a class, filter by rarity, iconic or favourites, search, then see the game's own picture of the entry, its
   description and numbers, and give, equip, drop or spawn it. Quick give (crafting components, recently given, kits, give by
   TweakDB ID), Loot roll (random gear by kind, rarity and tier, dropped or given) and the Editor (live numbers of an item you
-  own; change its tier, mods and attachments; duplicate or remove it)
+  own; change its tier, mods and attachments; duplicate or remove it; iconic perks: mix the effects of iconic weapons into a
+  copy of a weapon, up to a limit you set. Forged copies need the menu installed: without it the game cannot load them)
 - **Vehicles**: speedometer, repair, flip, doors, windows, lights, horn, radio, invulnerable vehicles, infinite vehicle missiles,
   light colour (fixed or rainbow), drive or blow up any vehicle, garage
 - **World**: time of day, freeze time, time lapse, slow motion, bullet time while aiming, stop time, weather, random weather, autosave timer, break reminder, chaos actions

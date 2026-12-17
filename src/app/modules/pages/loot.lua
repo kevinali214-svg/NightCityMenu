@@ -1,7 +1,8 @@
--- Night City Menu :: Loot page
+-- Night City Menu :: loot
 -- Loot spawner: rolls random items from the item catalogue and gives them to you or drops them at
 -- your feet. Loot editor: changes the tier of a weapon or piece of clothing you own and installs or
--- removes the mods and attachments in its slots.
+-- removes the mods and attachments in its slots. Both are drawn by the Armory page (its Loot roll and
+-- Editor tabs); this is no longer a page of its own.
 
 local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
@@ -71,6 +72,9 @@ local function CatalogueReady(again, tries)
     local catalogue = Inventory.Catalogue()
     if catalogue.state == "ready" then return true end
     if catalogue.state ~= "building" then Inventory.StartBuild() end
+    -- The game's database could not be read (StartBuild said so): waiting would only try again every
+    -- update for 15 seconds, with an error toast each time.
+    if catalogue.state == "failed" then return false end
     tries = tries or 0
     if tries == 0 then Core.Notify("Reading the game's item list first: your loot follows in a moment.", "info") end
     if again and tries < 900 then
@@ -137,7 +141,8 @@ local function GiveRolled(player, rolled)
             given[#given + 1] = { id = itemID, qty = r.qty, item = r.item }
             Loot.last[#Loot.last + 1] = (r.qty > 1 and (r.qty .. "x ") or "") .. r.item.name
             local kind = r.item.type:sub(1, 4)
-            if v.lootTier > 1 and (kind == "Wea_" or kind == "Clo_") then
+            -- The tier is checked against the list: config.json does not limit it (a hand-edited 99 is not a tier).
+            if v.lootTier > 1 and v.lootTier <= #Loot.TIERS and (kind == "Wea_" or kind == "Clo_") then
                 local quality, plus = TierOf(v.lootTier)
                 pcall(ApplyTier, player, itemID, quality, plus)
             end
@@ -227,12 +232,13 @@ end
 
 -- Editor: which item ------------------------------------------------------------------------------------
 
-local edit = { id = nil, name = nil, kind = nil, slots = nil, mine = nil, picking = nil, query = "", filter = "" }
+-- row: the entry of the "my gear" list that is open (marked there), rowShown: it was scrolled into view.
+local edit = { id = nil, name = nil, kind = nil, slots = nil, mine = nil, picking = nil, query = "", filter = "", row = nil, rowShown = false }
 Loot.edit = edit
 
 -- A different save is a different inventory: nothing picked before means anything now.
 Core.OnSessionStart(function()
-    edit.id, edit.name, edit.kind, edit.slots, edit.mine, edit.picking = nil, nil, nil, nil, nil, nil
+    edit.id, edit.name, edit.kind, edit.slots, edit.mine, edit.picking, edit.row = nil, nil, nil, nil, nil, nil, nil
     Loot.last = {}
 end)
 
@@ -244,7 +250,7 @@ end
 ---The item being edited is gone (sold, dropped, dismantled): say so and clear the editor.
 local function Gone()
     Core.Notify(tostring(edit.name) .. " is no longer in your inventory. Pick an item again.", "warn")
-    edit.id, edit.name, edit.kind, edit.slots, edit.picking = nil, nil, nil, nil, nil
+    edit.id, edit.name, edit.kind, edit.slots, edit.picking, edit.row = nil, nil, nil, nil, nil, nil
 end
 
 local function TdbOf(itemID)
@@ -307,6 +313,9 @@ end
 
 function Loot.Select(itemID, name, kind)
     if itemID == nil then return end
+    -- Anything else opened (the weapon in hand, a forged copy, Give & edit) unmarks the list row, or that
+    -- row would still read "Editing" and could not be picked again.
+    if not (edit.row and edit.row.id == itemID) then edit.row = nil end
     edit.id, edit.picking = itemID, nil
     if name then edit.name, edit.kind = name, kind or "" else edit.name, edit.kind = Describe(itemID) end
     Loot.ReadSlots()
@@ -344,7 +353,10 @@ function Loot.LoadMine()
                     if prefix == "Wea_" or prefix == "Clo_" then
                         local quality = ""
                         pcall(function() quality = tostring(RPGManager.GetItemDataQuality(list[i]).value) end)
+                        -- "Wea_AssaultRifle" -> "Assault rifle", made once here instead of on every frame.
+                        local shown = kind:gsub("^%a+_", ""):gsub("(%l)(%u)", function(a, b) return a .. " " .. b:lower() end)
                         out[#out + 1] = { id = id, name = name, kind = kind, quality = quality,
+                                          about = "· " .. shown .. (quality ~= "" and (" · " .. quality) or ""),
                                           search = string.lower(name .. " " .. kind) }
                     end
                 end)
@@ -524,7 +536,7 @@ local function DrawPicker(index, slot)
         if catalogue.state == "building" then
             W.Dim("reading the game's item list...")
         elseif W.Button("Read the game's item list##parts") then
-            Inventory.StartBuild()
+            Core.Defer("item list", Inventory.StartBuild)
         end
         return
     end
@@ -595,8 +607,7 @@ local function DrawEditor(now)
                 local label = (editing and "> " or "") .. g.name
                 if col then ImGui.TextColored(col[1], col[2], col[3], col[4], label) else ImGui.Text(label) end
                 ImGui.SameLine()
-                local kind = tostring(g.kind):gsub("^%a+_", ""):gsub("(%l)(%u)", function(a, b) return a .. " " .. b:lower() end)
-                W.Dim("· " .. kind .. (g.quality ~= "" and (" · " .. g.quality) or ""))
+                W.Dim(g.about)
                 ImGui.PopID()
                 shown = shown + 1
             end
@@ -654,14 +665,5 @@ end
 
 Loot.DrawEditor = DrawEditor
 Loot.DrawSpawner = DrawSpawner
-
-function Loot.Draw(now)
-    if not Core.Player() then
-        W.Wrapped("Load a save to spawn or edit loot.")
-        return
-    end
-    DrawSpawner()
-    DrawEditor(now or Core.time)
-end
 
 return Loot

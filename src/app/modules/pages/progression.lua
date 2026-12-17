@@ -4,6 +4,7 @@ local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an 
 local Core = require("modules/core")
 local Config = require("modules/config")
 local W = require("modules/widgets")
+local PlayerPage = require("modules/pages/player")
 
 local Progression = {}
 
@@ -39,7 +40,11 @@ local function Rows()
             label = label, min = 0, max = 999,
             read = function(p) return DevData(p):GetDevPoints(gamedataDevelopmentPointType[typeName]) end,
             -- The game can only add/remove points; setting directly would forget points already spent.
-            write = function(p, v, cur) DevData(p):AddDevelopmentPoints(v - cur, gamedataDevelopmentPointType[typeName]) end,
+            -- Without the current number the difference is unknown: adding the whole value would hand out extra points.
+            write = function(p, v, cur)
+                if type(cur) ~= "number" then error("the current points could not be read") end
+                DevData(p):AddDevelopmentPoints(v - cur, gamedataDevelopmentPointType[typeName])
+            end,
         })
     end
 
@@ -76,18 +81,15 @@ local function Current(player, row)
     return row.current
 end
 
-local function Forget(dropDrafts)
+-- Another save has other numbers: drafts typed for the last one must not be applied to it.
+Core.OnSessionStart(function()
     if not rows then return end
     for _, group in ipairs(rows) do
         for _, row in ipairs(group.items) do
-            row.readAt = nil
-            if dropDrafts then row.dirty, row.draft = false, nil end
+            row.readAt, row.dirty, row.draft = nil, false, nil
         end
     end
-end
-
--- Another save has other numbers: drafts typed for the last one must not be applied to it.
-Core.OnSessionStart(function() Forget(true) end)
+end)
 
 ---Writes the edited rows of one group. Runs on the next game update, not while the overlay is drawn.
 local function ApplyGroup(group)
@@ -102,7 +104,7 @@ local function ApplyGroup(group)
         local changes = {}
         for _, p in ipairs(pending) do
             local okRead, current = pcall(p.row.read, player)
-            local ok = Core.Try(p.row.label, p.row.write, player, p.value, (okRead and type(current) == "number") and current or 0)
+            local ok = Core.Try(p.row.label, p.row.write, player, p.value, (okRead and type(current) == "number") and current or nil)
             if ok then changes[#changes + 1] = p.row.label .. " " .. p.value end
             p.row.readAt = nil
         end
@@ -153,14 +155,11 @@ end
 
 -- Money ------------------------------------------------------------------------------------------------
 
+local MONEY_STEPS = { 10000, 100000, 1000000, 10000000 }
+
 local function MoneyId() return ItemID.FromTDBID(TweakDBID.new("Items.money")) end
 
-function Progression.AddMoney(amount)
-    if type(amount) ~= "number" or amount == 0 then return end
-    Core.Defer("money", function() Progression.AddMoneyNow(amount) end)
-end
-
-function Progression.AddMoneyNow(amount)
+local function AddMoneyNow(amount)
     Core.WithPlayer("Money", function(player)
         local ts = Game.GetTransactionSystem()
         if amount >= 0 then
@@ -176,9 +175,17 @@ function Progression.AddMoneyNow(amount)
     end)
 end
 
+function Progression.AddMoney(amount)
+    -- The amount can come from a hand-edited config: only whole, finite numbers reach the game.
+    if type(amount) ~= "number" or amount ~= amount or amount == math.huge or amount == -math.huge then return end
+    amount = amount < 0 and -math.floor(-amount) or math.floor(amount)
+    if amount == 0 then return end
+    Core.Defer("money", function() AddMoneyNow(amount) end)
+end
+
 local function DrawMoney()
     W.Section("Eddies", "balance: " .. Core.FormatMoney(Core.cache.money) .. " eddies")
-    for _, amt in ipairs({ 10000, 100000, 1000000, 10000000 }) do
+    for _, amt in ipairs(MONEY_STEPS) do
         if W.Button("+" .. Core.FormatMoney(amt), 110) then Progression.AddMoney(amt) end
         ImGui.SameLine()
     end
@@ -187,7 +194,7 @@ local function DrawMoney()
     local v = Config.data.values
     ImGui.SetNextItemWidth(160)
     local amt, used = ImGui.InputInt("##money", v.moneyAmount, 1000, 100000)
-    if used then v.moneyAmount = math.max(0, amt); Config.Touch() end
+    if used and type(amt) == "number" then v.moneyAmount = math.max(0, amt); Config.Touch() end
     ImGui.SameLine()
     if W.Primary("Give##money") then Progression.AddMoney(v.moneyAmount) end
     ImGui.SameLine()
@@ -195,8 +202,6 @@ local function DrawMoney()
 end
 
 -- Experience ---------------------------------------------------------------------------------------------
-
-local PlayerPage = require("modules/pages/player")
 
 local xp = PlayerPage.ModifierFeature({
     id = "xpmult", page = "progression", group = "Experience",
@@ -213,7 +218,6 @@ xp.draw = function()
     PlayerPage.TuneSlider(xp, "Multiplier##xpmult", "xpMultiplier", 1.5, 20, "x%.1f")
     W.Help("Applies to character XP, skill XP and street cred earned while it is on. Nothing already earned changes.")
 end
-local function DrawExperience() end
 
 -- Shops & crafting -------------------------------------------------------------------------------------------
 
@@ -418,6 +422,9 @@ end
 
 local fact = { shown = nil }
 
+-- The value shown was read from the last save.
+Core.OnSessionStart(function() fact.shown = nil end)
+
 ---@return number? value  nil when the game gave no number back
 function Progression.GetFact(name)
     if type(name) ~= "string" or name == "" then return nil end
@@ -482,7 +489,6 @@ function Progression.Draw(now)
         return
     end
     DrawMoney()
-    DrawExperience()
     for _, group in ipairs(Rows()) do DrawGroup(player, group) end
     DrawCrafting(now or Core.time)
     DrawFacts(now or Core.time)

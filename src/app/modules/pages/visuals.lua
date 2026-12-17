@@ -71,8 +71,7 @@ end
 local function NameOf(npc, key)
     local name = names[key]
     if name then return name end
-    name = "NPC"
-    name = Core.DisplayName(npc) or name
+    name = Core.DisplayName(npc) or "NPC"
     if nameCount > 400 then names, nameCount = {}, 0 end
     names[key], nameCount = name, nameCount + 1
     return name
@@ -235,7 +234,6 @@ local function ReadCamera(player)
     -- Aiming down sights zooms the picture, and the field of view reported above does not always
     -- say so: overlays then sit beside what they mark. So the zoom is measured from the game's own
     -- projection of two points a known distance ahead, and used when it is believable.
-    cam.zoom = nil
     pcall(function()
         local function ndc(px, py, pz)
             local v = cs:ProjectPoint(Vector4.new(px, py, pz, 1))
@@ -247,7 +245,6 @@ local function ReadCamera(player)
         if not (Num(x0) and Num(y0) and Num(y1)) then return end
         local measured = math.abs(y1 - y0) * 10 * sh / 2          -- 2 m up at 20 m is a slope of 0.1
         if measured > cam.scale * 0.7 and measured < cam.scale * 12 and math.abs(x0) < 0.05 and math.abs(y0) < 0.05 then
-            cam.zoom = measured / cam.scale
             cam.scale = measured
         end
     end)
@@ -269,23 +266,9 @@ Visuals.Project, Visuals.camera = Project, cam
 
 -- Aimbot -------------------------------------------------------------------------------------------------
 
-local aim = { held = false, lockKey = nil, frame = 0, failures = 0, teleportTurn = false, aimState = nil, screen = nil }
+local aim = { held = false, lockKey = nil, frame = 0, failures = 0, teleportTurn = false, screen = nil }
 Visuals.aim = aim
 local AIM_PARTS = { "Head", "Chest" }
-
-local function IsAiming(player)
-    if aim.aimState == nil then
-        aim.aimState = 6
-        pcall(function()
-            local n = EnumInt(gamePSMUpperBodyStates.Aim)
-            if type(n) == "number" then aim.aimState = n end
-        end)
-    end
-    local ok, state = pcall(function()
-        return player:GetPlayerStateMachineBlackboard():GetInt(GetAllBlackboardDefs().PlayerStateMachine.UpperBody)
-    end)
-    return ok and state == aim.aimState
-end
 
 local function HasWeapon(player)
     local ok, weapon = pcall(function() return player:GetActiveWeapon() end)
@@ -350,6 +333,8 @@ local function ReadGun(player, aiming, dt)
     return true
 end
 
+local QueueTurn       -- below: asks the game to turn the player's body
+
 ---Gives the camera back: the up/down limits the aimbot narrowed are restored.
 local function Release(player)
     aim.lockKey, aim.screen, aim.px = nil, nil, nil
@@ -369,9 +354,11 @@ local function Release(player)
         pcall(function()
             local f = Game.GetCameraSystem():GetActiveCameraForward()
             viewYaw = math.deg(math.atan2(-f.x, f.y))
-            aim.handOver(player, viewYaw)
+            QueueTurn(player, viewYaw)
         end)
-        Core.Defer("aimbot camera straight", function()
+        -- On the next update, like Core.Defer; but a delayed action is also run when this build is
+        -- unloaded (hot reload), where a deferred one is dropped and left the camera turned.
+        Core.After(0, "aimbot camera straight", function()
             local p = Core.Player()
             if not p or aim.held then return end
             p:GetFPPCameraComponent():SetLocalOrientation(EulerAngles.new(0, 0, 0):ToQuat())
@@ -389,7 +376,7 @@ end
 ---sat above them, and the view shook up and down on every sideways correction. Putting the up/down
 ---angle into the request does not help (tried three ways). A request with no duration does: in two
 ---traces of 58 frames the view never left the angle set.
-local function QueueTurn(player, yaw)
+function QueueTurn(player, yaw)
     local quat
     if not pcall(function() quat = EulerAngles.new(0, 0, yaw):ToQuat() end) or quat == nil then
         local rad = math.rad(yaw)
@@ -406,8 +393,6 @@ local function QueueTurn(player, yaw)
     pcall(function() event.aspect = gamestateMachineParameterAspect.Temporary end)
     player:QueueEvent(event)
 end
-
-aim.handOver = QueueTurn
 
 -- The ways of asking for the game's look-at that are tried, in order (see TurnTo).
 local LOOK_WAYS = {
@@ -733,7 +718,7 @@ local function PickTarget(part, radius)
                             if locked then score = score * 0.5 end
                             if not bestScore or score < bestScore then
                                 local root = npc:GetWorldPosition()
-                                best, bestScore = { key = entry.key, x = x, y = y, z = z, sx = sx, sy = sy,
+                                best, bestScore = { key = entry.key, x = x, y = y, z = z,
                                                     rx = root.x, ry = root.y, rz = root.z }, score
                             end
                         end
@@ -757,7 +742,7 @@ local aimbot = Features.Define({
         Track()
         local v = Values()
         if Core.overlayOpen or Core.cache.inVehicle then Release(player) return end
-        local aiming = IsAiming(player)
+        local aiming = Core.IsAiming(player)
         if not (aiming or (v.aimMode == 2 and HasWeapon(player))) then Release(player) return end
         -- Whatever goes wrong from here on, the view is handed back: it must never stay pinned.
         local t0 = clock()
@@ -819,8 +804,27 @@ local function Text(dl, x, y, col, shadow, text)
     ImGui.ImDrawListAddText(dl, x, y, col, text)
 end
 
--- Filled shapes are tried once; a CET build without them gets outlines instead.
-local triFill, discFill = nil, nil
+---Width of a label in pixels, or 0 when this CET cannot measure text (labels are then left-aligned).
+local function TextWidth(text)
+    local ok, tw = pcall(ImGui.CalcTextSize, text)
+    return (ok and type(tw) == "number") and tw or 0
+end
+
+---A diamond `w` wide and `h` tall each way from its middle: map marks, never mistaken for an NPC's box.
+local function Diamond(dl, x, y, w, h, col, thickness)
+    Line(dl, x, y - h, x + w, y, col, thickness); Line(dl, x + w, y, x, y + h, col, thickness)
+    Line(dl, x, y + h, x - w, y, col, thickness); Line(dl, x - w, y, x, y - h, col, thickness)
+end
+
+-- Health bars go from red to green. One colour table is reused: these are drawn on every frame.
+local hpColor = { 1, 0, 0.15 }
+local function HealthU32(hp)
+    hpColor[1], hpColor[2] = 1 - hp, hp
+    return Theme.U32(hpColor)
+end
+
+-- Filled shapes and line thickness are tried once; a CET build without them gets outlines / thin lines.
+local triFill, discFill, ringThick = nil, nil, nil
 
 local function Tri(dl, x1, y1, x2, y2, x3, y3, col)
     if triFill ~= false and ImGui.ImDrawListAddTriangleFilled then
@@ -841,9 +845,11 @@ end
 
 local function Ring(dl, x, y, r, col, segments, thickness)
     if not ImGui.ImDrawListAddCircle then return end
-    if not pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32, thickness or 1) then
-        pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32)
+    if ringThick ~= false then
+        if pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32, thickness or 1) then ringThick = true return end
+        ringThick = false
     end
+    pcall(ImGui.ImDrawListAddCircle, dl, x, y, r, col, segments or 32)
 end
 
 ---An arrow near the edge of the screen pointing towards a place that is not on it.
@@ -944,7 +950,7 @@ local function DrawNpc(dl, npc, entry, v, skeleton)
         local barX = x1 - 6
         W.RectFilled(dl, barX - 1, ty - 1, barX + 3, by + 1, shadow)
         local hp = entry.health
-        W.RectFilled(dl, barX, by - h * hp, barX + 2, by, Theme.U32({ 1 - hp, hp, 0.15 }))
+        W.RectFilled(dl, barX, by - h * hp, barX + 2, by, HealthU32(hp))
     end
     if bones then DrawSkeleton(dl, slots, Theme.U32(WHITE, 0.9), headX, headY) end
     if v.espHead and headX and ImGui.ImDrawListAddCircle then
@@ -953,9 +959,7 @@ local function DrawNpc(dl, npc, entry, v, skeleton)
     if v.espNames or v.espDistance then
         local label = v.espNames and entry.name or ""
         if v.espDistance then label = (label ~= "" and (label .. "  ") or "") .. string.format("%.0f m", entry.dist) end
-        local tw = 0
-        pcall(function() tw = ImGui.CalcTextSize(label) end)
-        if type(tw) ~= "number" then tw = 0 end
+        local tw = TextWidth(label)
         Text(dl, cx - tw / 2, ty - 18, col, shadow, label)
     end
     return true, bones
@@ -1003,6 +1007,7 @@ local radar = Features.Define({
 
 Visuals.RADAR_CORNERS = { "Top left", "Top right", "Bottom left", "Bottom right" }
 local heading = { x = 0, y = 1 }       -- the last level direction looked in (kept while looking straight up or down)
+local NORTH = { x = 0, y = 1 }
 
 ---Where a place in the world lands on a radar of radius `r` showing `range` metres: offsets from its centre.
 function Visuals.RadarPoint(dx, dy, fx, fy, r, range)
@@ -1026,7 +1031,7 @@ local function DrawRadar(dl, v)
     if flat > 0.05 then heading.x, heading.y = cam.fx / flat, cam.fy / flat end
     -- What "up" is on the radar: the way you look, or north.
     local look = heading
-    local heading = v.radarNorthUp and { x = 0, y = 1 } or look
+    local heading = v.radarNorthUp and NORTH or look
 
     Disc(dl, cx, cy, r, Theme.U32(BLACK, 0.5), 48)
     Ring(dl, cx, cy, r, Theme.U32(WHITE, 0.45), 48, 1.5)
@@ -1064,8 +1069,7 @@ local function DrawRadar(dl, v)
         for _, p in ipairs(Visuals.Waypoints()) do
             local px, py = Visuals.RadarPoint(p.x - cam.x, p.y - cam.y, heading.x, heading.y, r, v.radarRange)
             local x, y, col = cx + px, cy + py, Theme.U32(p.color)
-            Line(dl, x, y - 5, x + 4, y, col, 1.5); Line(dl, x + 4, y, x, y + 5, col, 1.5)
-            Line(dl, x, y + 5, x - 4, y, col, 1.5); Line(dl, x - 4, y, x, y - 5, col, 1.5)
+            Diamond(dl, x, y, 4, 5, col, 1.5)
         end
     end
 
@@ -1179,9 +1183,7 @@ local function DrawWorld(dl, v)
             if sx and sx > -50 and sx < cam.sw + 50 and sy > -50 and sy < cam.sh + 50 then
                 local color = t.quest and ORANGE or kind.color
                 local col = Theme.U32(color)
-                -- A diamond, so it is never mistaken for an NPC's box.
-                Line(dl, sx, sy - 6, sx + 6, sy, col, 1.5); Line(dl, sx + 6, sy, sx, sy + 6, col, 1.5)
-                Line(dl, sx, sy + 6, sx - 6, sy, col, 1.5); Line(dl, sx - 6, sy, sx, sy - 6, col, 1.5)
+                Diamond(dl, sx, sy, 6, 6, col, 1.5)
                 if ImGui.ImDrawListAddText then
                     local dist = math.sqrt((x - cam.x) ^ 2 + (y - cam.y) ^ 2 + (z - cam.z) ^ 2)
                     local label = string.format("%s%s  %.0f m", t.quest and "Quest " or "", t.name or kind.label, dist)
@@ -1246,7 +1248,7 @@ local function DrawTargetInfo(dl)
     if info.health then
         local w, hp = 120, info.health / 100
         W.RectFilled(dl, x - 1, line - 1, x + w + 1, line + 7, shadow)
-        W.RectFilled(dl, x, line, x + w * hp, line + 6, Theme.U32({ 1 - hp, hp, 0.15 }))
+        W.RectFilled(dl, x, line, x + w * hp, line + 6, HealthU32(hp))
         Text(dl, x + w + 8, line - 5, Theme.U32(WHITE, 0.9), shadow, string.format("%.0f%%", info.health))
         line = line + 12
     end
@@ -1280,9 +1282,7 @@ local function DrawThreat(dl, v)
     local count, nearest = Visuals.Threats(v.threatRange)
     if count == 0 then return end
     local label = string.format("%d %s  ·  nearest %.0f m", count, count == 1 and "enemy" or "enemies", nearest)
-    local tw = 0
-    pcall(function() tw = ImGui.CalcTextSize(label) end)
-    if type(tw) ~= "number" then tw = 0 end
+    local tw = TextWidth(label)
     local x, y = cam.sw * v.posThreatX / 100 - tw / 2, cam.sh * v.posThreatY / 100 + ((Features.byId.compass and Features.byId.compass.enabled) and 28 or 0)
     W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
     Text(dl, x, y, Theme.U32(RED), Theme.U32(BLACK, 0.8), label)
@@ -1363,9 +1363,7 @@ local function DrawCompass(dl, v)
             local name = POINTS[mark]
             Line(dl, x, y, x, y + (name and 9 or 5), Theme.U32(WHITE, name and 0.9 or 0.45), 1)
             if name and ImGui.ImDrawListAddText then
-                local tw = 0
-                pcall(function() tw = ImGui.CalcTextSize(name) end)
-                if type(tw) ~= "number" then tw = 0 end
+                local tw = TextWidth(name)
                 Text(dl, x - tw / 2, y + 11, (mark == 0) and Theme.U32(RED) or white, shadow, name)
             end
         end
@@ -1377,12 +1375,9 @@ local function DrawCompass(dl, v)
         local clamped = Core.Clamp(turn, -SPAN, SPAN)
         local px = cx + clamped / SPAN * half
         local col = Theme.U32(color, math.abs(turn) > SPAN and 0.5 or 1)
-        Line(dl, px, y - 2, px + 5, y + 4, col, 1.5); Line(dl, px + 5, y + 4, px, y + 10, col, 1.5)
-        Line(dl, px, y + 10, px - 5, y + 4, col, 1.5); Line(dl, px - 5, y + 4, px, y - 2, col, 1.5)
+        Diamond(dl, px, y + 4, 5, 6, col, 1.5)
         if label and math.abs(turn) < 8 and ImGui.ImDrawListAddText then
-            local tw = 0
-            pcall(function() tw = ImGui.CalcTextSize(label) end)
-            if type(tw) ~= "number" then tw = 0 end
+            local tw = TextWidth(label)
             Text(dl, px - tw / 2, y + 32, col, shadow, label)
         end
     end
@@ -1426,8 +1421,7 @@ local function DrawMarkers(dl, v)
         local sx, sy = Project(x, y, z)
         if not sx or sx < -50 or sx > cam.sw + 50 or sy < -50 or sy > cam.sh + 50 then return end
         local col = Theme.U32(color)
-        Line(dl, sx, sy - 8, sx + 6, sy, col, 2); Line(dl, sx + 6, sy, sx, sy + 8, col, 2)
-        Line(dl, sx, sy + 8, sx - 6, sy, col, 2); Line(dl, sx - 6, sy, sx, sy - 8, col, 2)
+        Diamond(dl, sx, sy, 6, 8, col, 2)
         if ImGui.ImDrawListAddText then
             local label = d >= 1000 and string.format("%s  %.1f km", name, d / 1000) or string.format("%s  %.0f m", name, d)
             Text(dl, sx + 10, sy - 8, col, shadow, label)
@@ -1534,7 +1528,7 @@ local function ProcessHits()
         end
         if h.key and not hits.counted[h.key] then hits.watch[h.key] = { id = h.id, till = Core.time + 2 } end
     end
-    hits.queue = {}
+    if #hits.queue > 0 then hits.queue = {} end      -- runs on every update: no new table while nothing hit
     while hits.recent[1] and Core.time - hits.recent[1].at > 5 do table.remove(hits.recent, 1) end
     for i = #hits.numbers, 1, -1 do
         if Core.time - hits.numbers[i].born > 1 then table.remove(hits.numbers, i) end
@@ -1602,6 +1596,8 @@ require("modules/pages/player").AddHitListener(function(hitEvent, target)
     Visuals.OnHit(damage, id, key, x, y, z)
 end)
 
+local DIAGONALS = { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
+
 local function DrawHits(dl, v)
     local shadow = Theme.U32(BLACK, 0.8)
     if hitMarker.enabled then
@@ -1614,7 +1610,7 @@ local function DrawHits(dl, v)
             local cx, cy = cam.sw / 2, cam.sh / 2
             local near, far = kill and 9 or 7, kill and 20 or 15
             local col = Theme.U32(kill and RED or WHITE, alpha)
-            for _, d in ipairs({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+            for _, d in ipairs(DIAGONALS) do
                 Line(dl, cx + d[1] * near, cy + d[2] * near, cx + d[1] * far, cy + d[2] * far, Theme.U32(BLACK, alpha * 0.7), 4)
                 Line(dl, cx + d[1] * near, cy + d[2] * near, cx + d[1] * far, cy + d[2] * far, col, 2)
             end
@@ -1636,9 +1632,7 @@ local function DrawHits(dl, v)
             local age = Core.time - k.at
             if age >= 0 and age < 6 then
                 local alpha = age < 5 and 1 or (6 - age)
-                local tw = 0
-                pcall(function() tw = ImGui.CalcTextSize(k.text) end)
-                if type(tw) ~= "number" then tw = 0 end
+                local tw = TextWidth(k.text)
                 Text(dl, cam.sw * v.posFeedX / 100 - tw, cam.sh * v.posFeedY / 100 + row * 20, Theme.U32(k.streak and YELLOW or WHITE, alpha), Theme.U32(BLACK, 0.8 * alpha), k.text)
                 row = row + 1
             end
@@ -1648,9 +1642,7 @@ local function DrawHits(dl, v)
         local s = hits.stats
         local label = string.format("Hits %d  ·  Damage %s  ·  Kills %d  ·  Best %s  ·  %s / s", s.hits, Visuals.Short(s.damage), s.kills,
             Visuals.Short(s.best), Visuals.Short(Visuals.Dps()))
-        local tw = 0
-        pcall(function() tw = ImGui.CalcTextSize(label) end)
-        if type(tw) ~= "number" then tw = 0 end
+        local tw = TextWidth(label)
         local x, y = cam.sw * v.posStatsX / 100 - tw / 2, cam.sh * v.posStatsY / 100
         W.RectFilled(dl, x - 10, y - 4, x + tw + 10, y + 20, Theme.U32(BLACK, 0.45), 4)
         Text(dl, x, y, Theme.U32(WHITE, 0.95), shadow, label)
@@ -1691,9 +1683,7 @@ local function DrawSpeedo(dl, v)
     local shadow = Theme.U32(BLACK, 0.8)
     W.RectFilled(dl, x - 10, y - 6, x + w + 10, y + 34, Theme.U32(BLACK, 0.45), 4)
     Text(dl, x, y, Theme.U32(WHITE), shadow, label)
-    local tw = 0
-    pcall(function() tw = ImGui.CalcTextSize(best) end)
-    if type(tw) ~= "number" then tw = 0 end
+    local tw = TextWidth(best)
     Text(dl, x + w - tw, y, Theme.U32(WHITE, 0.7), shadow, best)
     -- The bar fills towards 300 km/h; past two thirds it turns from the accent colour to red.
     local frac = Core.Clamp(speedo.speed * 3.6 / 300, 0, 1)
@@ -1799,8 +1789,9 @@ local crosshair = Features.Define({
     enable = function() NeedsDrawing("crosshair", "The crosshair") end,
     tick = 0.1,
     update = function(player)
-        -- Only looks at what is under the crosshair when the crosshair is meant to react to it.
-        if Values().crossReact then Core.TryQuiet("crosshair target", ReadLooked, player) end
+        -- Only looks at what is under the crosshair when the crosshair is meant to react to it, and
+        -- not a second time when Target info already reads it at the same rate.
+        if Values().crossReact and not targetInfo.enabled then Core.TryQuiet("crosshair target", ReadLooked, player) end
     end,
 })
 
@@ -1955,7 +1946,7 @@ local function ClearChams()
     end
 end
 
-Features.Define({
+local chams = Features.Define({
     id = "chams", page = "visuals", group = "Chams",
     name = "Chams",
     desc = "Fills nearby NPCs with the game's own highlight colour and keeps it visible through walls.",
@@ -2050,14 +2041,16 @@ aimbot.draw = function()
     Cost(perf.aim, perf.track)
 end
 
+local ESP_CHECKS = { { "Boxes##esp", "espBoxes" }, { "Skeletons##esp", "espSkeleton" }, { "Head dot##esp", "espHead" },
+                     { "Names##esp", "espNames" }, { "Distance##esp", "espDistance" }, { "Health bars##esp", "espHealth" },
+                     { "Snaplines##esp", "espLines" }, { "Off-screen arrows##esp", "espArrows" } }
+
 esp.draw = function()
     Combo("Show##esp", "espWho", { "Enemies only", "Everyone" })
     Slider("Range##esp", "espRange", 10, 150, "%d m")
     -- Two to a row, so nothing is cut off in a narrow card or at a large text size.
     local half = math.max(120, (ImGui.GetContentRegionAvail() or 240) * 0.5)
-    for i, c in ipairs({ { "Boxes##esp", "espBoxes" }, { "Skeletons##esp", "espSkeleton" }, { "Head dot##esp", "espHead" },
-                         { "Names##esp", "espNames" }, { "Distance##esp", "espDistance" }, { "Health bars##esp", "espHealth" },
-                         { "Snaplines##esp", "espLines" }, { "Off-screen arrows##esp", "espArrows" } }) do
+    for i, c in ipairs(ESP_CHECKS) do
         if i % 2 == 0 then ImGui.SameLine(half) end
         Check(c[1], c[2])
     end
@@ -2117,7 +2110,7 @@ markers.draw = function()
     Slider("Range##markers", "markerRange", 50, 5000, "%d m")
     Check("Also mark the tracked quest objective##markers", "markerQuest")
     Check("Also mark the map pin##markers", "markerPin")
-    W.Help("Save locations on the Teleport page. The nearest 30 within range are marked.")
+    W.Help("Save locations on the Teleport page. Up to 30 within range are marked.")
 end
 
 threat.draw = function()
@@ -2185,7 +2178,7 @@ function Visuals.DrawActions()
     W.Help("Move an overlay that covers part of the game's own HUD. The radar has its own corner setting; target info stays by the crosshair.")
 end
 
-Features.byId.chams.draw = function()
+chams.draw = function()
     local labels = {}
     for i, s in ipairs(Visuals.CHAM_STYLES) do labels[i] = s[1] end
     Combo("Colour##chams", "chamsStyle", labels)

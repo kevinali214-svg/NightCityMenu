@@ -107,9 +107,11 @@ function Theme.Select(index)
     Theme.current = Theme.palettes[index] or Theme.palettes[Theme.DEFAULT]
 end
 
+local names = {}
+for i, p in ipairs(Theme.palettes) do names[i] = p.name end
+
+---The palette names, in order (one shared list: the Settings combo asks for it every frame).
 function Theme.Names()
-    local names = {}
-    for i, p in ipairs(Theme.palettes) do names[i] = p.name end
     return names
 end
 
@@ -139,7 +141,10 @@ function Theme.Push()
     local p = Theme.current
     pushedColors, pushedVars = 0, 0
 
-    col(ImGuiCol.WindowBg, { p.bg[1], p.bg[2], p.bg[3], Theme.opacity })
+    if ImGuiCol.WindowBg ~= nil then         -- the opacity setting replaces the palette's own alpha
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, p.bg[1], p.bg[2], p.bg[3], Theme.opacity)
+        pushedColors = pushedColors + 1
+    end
     col(ImGuiCol.ChildBg, p.panel, 0.0)
     col(ImGuiCol.PopupBg, p.panel)
     col(ImGuiCol.Border, p.border)

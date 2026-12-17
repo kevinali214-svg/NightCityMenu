@@ -2,7 +2,8 @@
 -- A layered browser over everything that can be spawned: pick a tab (weapons, gear, items & mods,
 -- vehicles), then a class, then filter and search, then an entry. The details panel shows the game's
 -- own picture of it, its description and its numbers, and spawns it the way you choose. The Editor
--- tab works on an item you own: live numbers, tier, mods and attachments.
+-- tab works on an item you own: live numbers, tier, mods and attachments, and iconic perks mixed
+-- into a copy of a weapon (modules/fusion.lua).
 
 local ImGui = require("modules/gui")   -- guarded ImGui: scopes left open by an error get closed
 local Core = require("modules/core")
@@ -15,6 +16,7 @@ local Picture = require("modules/picture")
 local Inventory = require("modules/pages/inventory")
 local Loot = require("modules/pages/loot")
 local Spawner = require("modules/pages/spawner")
+local Fusion = require("modules/fusion")
 
 local Armory = {}
 
@@ -463,7 +465,7 @@ end
 local function DrawVehicleActions(item)
     local can = E.Available()
     W.BeginDisabled(not can)
-    if W.Primary("Spawn", 90) then Spawner.Spawn("vehicle", item.sid, item.name, 1) end
+    if W.Primary("Spawn", 90) and can then Spawner.Spawn("vehicle", item.sid, item.name, 1) end
     W.EndDisabled()
     if not can then W.Tooltip("Spawning needs the Codeware mod.") end
     ImGui.SameLine()
@@ -522,7 +524,13 @@ end
 
 -- Drawing: the editor ----------------------------------------------------------------------------------------
 
-local live = { id = nil, at = 0, rows = {}, icon = nil }
+-- Live numbers and picture of the item being edited. id/at: which item was last asked for, and when;
+-- iconFor: which item `icon` belongs to.
+local live = { id = nil, at = 0, rows = {}, icon = nil, iconFor = nil }
+
+local function ForgetLive()
+    live.id, live.rows, live.icon, live.iconFor = nil, {}, nil, nil
+end
 
 local function ReadLive()
     local player = Core.Player()
@@ -534,31 +542,44 @@ end
 
 local function ClearEdit()
     local e = Loot.edit
-    e.id, e.name, e.kind, e.slots, e.picking = nil, nil, nil, nil, nil
-    live.id, live.rows, live.icon, live.iconFor = nil, {}, nil, nil
+    e.id, e.name, e.kind, e.slots, e.picking, e.row = nil, nil, nil, nil, nil, nil
+    ForgetLive()
 end
+
+-- Duplicate and Remove take the item that was open when the button was pressed: another action queued in
+-- the same update (a forge opens its new copy) must not make them work on a different item.
 
 ---Gives another copy of the item being edited.
 function Armory.Duplicate()
+    local id, name = Loot.edit.id, tostring(Loot.edit.name)
+    if not id then return end
     Core.Defer("armory duplicate", function()
-        local player, id = Core.Player(), Loot.edit.id
-        if not (player and id) then return end
+        local player = Core.Player()
+        if not player then return end
         local ok = pcall(function()
             Game.GetTransactionSystem():GiveItem(player, ItemID.FromTDBID(ItemID.GetTDBID(id)), 1)
         end)
-        Core.Notify(ok and ("Another " .. tostring(Loot.edit.name) .. " added.") or "The game would not copy that item.", ok and "ok" or "warn")
+        Core.Notify(ok and ("Another " .. name .. " added.") or "The game would not copy that item.", ok and "ok" or "warn")
     end)
 end
 
 ---Takes the item being edited out of the inventory.
 function Armory.Remove()
+    local id, name = Loot.edit.id, tostring(Loot.edit.name)
+    if not id then return end
     Core.Defer("armory remove", function()
-        local player, id = Core.Player(), Loot.edit.id
-        if not (player and id) then return end
-        local name = tostring(Loot.edit.name)
+        local player = Core.Player()
+        if not player then return end
         local ok = pcall(function() Game.GetTransactionSystem():RemoveItem(player, id, 1) end)
         if ok then
-            ClearEdit()
+            if Loot.edit.id == id then ClearEdit() end
+            -- Gone from the "my gear" list too, or it could be opened again.
+            local mine = Loot.edit.mine
+            if mine then
+                for i = #mine, 1, -1 do
+                    if mine[i].id == id then table.remove(mine, i) end
+                end
+            end
             Core.Notify(name .. " removed from your inventory.", "info")
         else
             Core.Notify("The game would not remove that item.", "warn")
@@ -604,6 +625,7 @@ local function DrawEditorTab(now)
         W.Tooltip("Takes this item out of your inventory for good.")
     end
     Loot.DrawEditor(now)
+    Fusion.DrawSection(now)
 end
 
 -- Page -----------------------------------------------------------------------------------------------------
@@ -635,7 +657,7 @@ end
 -- A different save: another character (pictures differ by body) and another inventory.
 Core.OnSessionStart(function()
     ItemData.Forget()
-    live.id, live.rows, live.icon, live.iconFor = nil, {}, nil, nil
+    ForgetLive()
     for _, st in pairs(views) do st.item, st.data = nil, nil end
 end)
 
