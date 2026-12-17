@@ -108,7 +108,7 @@ end
 ---The walkable ground under (or just below) a point, or nil when the game cannot find any there.
 ---NPCs only stand and move on walkable ground; put anywhere else (past the edge of a stairway or
 ---catwalk, for example) they hang in the air and do nothing.
--- The lookup lives on the navigation system; older game versions had it on the AI navigation system.
+-- The lookup lives on the navigation system; older game versions had it on a separate navigation system.
 local NAV_GETTERS = { "GetNavigationSystem", "GetAINavigationSystem" }
 
 local function GroundAt(pos, reference)

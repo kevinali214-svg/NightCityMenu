@@ -416,7 +416,7 @@ Game = obj({
     GetLocalizedTextByKey = function(k) return "Item " .. tostring(k) end,
     GetSettingsSystem = function() return fakeSettings end,
     NameToString = function(n) return tostring(n) end,
-    -- As in the game: the AI navigation system exists but does not have the ground lookup.
+    -- As in the game: the older navigation system exists but does not have the ground lookup.
     GetAINavigationSystem = function()
         if BARE then error("no such function: GetAINavigationSystem") end
         return { NotTheLookup = function() end }

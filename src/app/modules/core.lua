@@ -2,7 +2,7 @@
 -- Shared state, safe-call wrapper, logging, toasts, timers and player helpers.
 
 local Core = {
-    version = "2.2.0",
+    version = "2.3.0",
     overlayOpen = false,
     time = 0,                 -- seconds since the mod loaded (advanced in onUpdate)
     sessionKey = nil,         -- changes every time a save is loaded

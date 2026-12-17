@@ -1,4 +1,4 @@
-# Night City Menu 2.2
+# Night City Menu 2.3
 
 A trainer / mod menu for Cyberpunk 2077 built on Cyber Engine Tweaks. Single-player only.
 It opens together with the CET overlay (the `~` key by default).
@@ -61,7 +61,10 @@ Zoom, noclip, slow motion, stop time and the aimbot can also be bound as keys to
 - Right-click a toggle's name to pin it to Favourites on the Home page.
 - Quick save before using Quest facts, Chaos, or anything else you might want to undo.
 - Spawned NPCs and vehicles are not stored in your save.
-- New in 2.2 and not yet tried in game: no netrunner trace. Quick save before using it.
+- Forged weapons (Armory -> Editor -> Iconic perks) need the menu installed: without it the game cannot load them.
+  A perk that belongs to its own weapon's mechanic (for example a Tech charge perk on a Power weapon) does nothing.
+- Not yet tried in game: no netrunner trace in a real trace (new in 2.2), and the 2.3 change that lets Invulnerable
+  vehicles and NPC Control protect the same vehicle. Quick save before using them.
 - Errors never crash the game: they show as red toasts and in Settings -> Diagnostics.
 
 ## Files
